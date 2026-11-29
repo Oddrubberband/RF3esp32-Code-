@@ -87,7 +87,7 @@ class MainWindow(QMainWindow):
         help_text = QLabel("Files on the connected ESP32. Import copies a PC file into SPIFFS and verifies it; export saves a selected file to the PC.")
         help_text.setWordWrap(True)
         layout.addWidget(help_text)
-        self.storage_summary = QLabel("Connect and refresh to view SPIFFS files.")
+        self.storage_summary = QLabel("Connect to view SPIFFS files.")
         self.storage_summary.setWordWrap(True)
         layout.addWidget(self.storage_summary)
         self.capacity_bar = QProgressBar()
@@ -168,7 +168,7 @@ class MainWindow(QMainWindow):
         elif online and listing.available:
             self.storage_summary.setText(f"{len(listing.files)} file(s) · Storage capacity unavailable")
         else:
-            self.storage_summary.setText("Refresh Files to read this board's SPIFFS contents. Updated firmware is required.")
+            self.storage_summary.setText("Waiting for the SPIFFS listing." if online else "Connect to view board storage.")
         self._apply_storage_controls()
 
     def _apply_storage_controls(self) -> None:
@@ -807,7 +807,7 @@ class MainWindow(QMainWindow):
             self._connection_epoch += 1
             self._was_connected = connected
             self.capacity_bar.hide()
-            self.storage_summary.setText("Refresh Files to read this board’s storage." if connected else "Connect and refresh to view board storage.")
+            self.storage_summary.setText("Waiting for the SPIFFS listing." if connected else "Connect to view board storage.")
             if connected and self._connection_epoch > 1:
                 self.progress_bar.hide()
                 self.storage_progress.hide()
@@ -1180,6 +1180,9 @@ class MainWindow(QMainWindow):
             return  # Closing/cancelling a link already has a visible connection result.
         if _command.startswith("STORAGE"):
             self.storage_operation.setText(message)
+            if _command == "STORAGE AUTO LIST" and not accepted:
+                self.storage_summary.setText("SPIFFS listing unavailable. " + message)
+                return
         if _command.startswith("TESTMODE") and not accepted:
             self._pending_test_mode = None
             self._apply_snapshot(self._controller.snapshot)

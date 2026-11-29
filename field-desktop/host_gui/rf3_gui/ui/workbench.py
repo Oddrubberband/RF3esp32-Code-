@@ -5,7 +5,7 @@ from rf3_gui.ui.field_art import FieldHeader, wizard_icon, nav_icon
 from rf3_gui.ui.metrics_page import MetricsPage
 from PySide6.QtWidgets import (
     QAbstractItemView, QBoxLayout, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-    QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
+    QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 PAGE_NAMES = ("File transfer", "Live metrics", "Board files", "Text and CW", "Radio settings",
@@ -240,6 +240,10 @@ def build(window):
     for name in PAGE_NAMES:
         window.navigation.addItem(QListWidgetItem(nav_icon(name), name))
     sidebar.addWidget(window.navigation, 1)
+    from rf3_gui.ui.bench_dialog import BenchDialog
+    window.bench_button = QPushButton("Bench tests")
+    window.bench_button.clicked.connect(lambda: BenchDialog(window).exec())
+    sidebar.addWidget(window.bench_button)
     window.session_label = label("", "session")
     sidebar.addWidget(window.session_label)
     sidebar.addWidget(label("Field Edition", "edition"))

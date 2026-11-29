@@ -1,4 +1,4 @@
-RF3 Field Desktop R30 for Windows x64
+RF3 Field Desktop R31 for Windows x64
 
 1. Extract the entire ZIP to a folder on your PC.
 2. Open RF3Desktop.exe in the extracted folder. Keep the _internal folder beside it. No Python or PlatformIO installation is required.
@@ -10,3 +10,7 @@ R30 adds a verified air-rate selector and experimental grouped ACK control in St
 The custom ESP PCB reports the latest one-second battery voltage and the rolling four-interval mean. Switching file mode while listening sends RX or RXNOACK. Check the board-reported mode beneath the selector.
 
 If Windows does not list a COM port, check the USB data cable and the board's USB-to-serial driver in Device Manager. Connection logs are saved under %LOCALAPPDATA%\RF3\logs.
+
+R31 automatically lists SPIFFS files after the board connects and reports storage support.
+
+Bench tests requires one R30 custom PCB and one R30 EBYTE board over USB. On one PC select both ports and Run Bench Tests. On two PCs on the same LAN, Arm Receiver on the second PC and paste its pairing address into the coordinator. Allow the receiving app on your private network if Windows prompts. Run Bench Tests once. The boards alternate sending a repeatable 8 KiB file over radio on channel 0. Tests use 250 and 1000 kbps with ACK groups of 1 and 3. The GUI verifies both endpoints and saves a CSV on the coordinator. Times include host polling. Each board keeps the benchmark file and received copies. If the board began with no selected file, R30 may leave the benchmark file selected.

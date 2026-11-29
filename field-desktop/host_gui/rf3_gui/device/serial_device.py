@@ -189,6 +189,9 @@ class SerialDeviceBackend(DeviceBackend):
         self._rf_sample_retired: deque[tuple[str, str]] = deque(maxlen=64)
         self._rx_cancel_requested = False
         self._handshake_ok = False
+        self._auto_storage_pending = True
+        self._automatic_storage_active = False
+        self._auto_storage_retry_at = 0.0
         self._identity_ok = False
         self._diagnostics_supported = False
         self._has_json_transfer_status = False
@@ -433,6 +436,19 @@ class SerialDeviceBackend(DeviceBackend):
             return False
         return True
 
+    def _refresh_storage_on_connect(self, generation: int) -> None:
+        if (generation != self._connection_generation or not self._auto_storage_pending
+                or self._serial is None or not self._handshake_ok
+                or not self._snapshot.capabilities.supports_host_storage
+                or self._snapshot.connection_state != ConnectionState.CONNECTED
+                or self._snapshot.confirmed_radio_state == RadioState.TX_BUSY
+                or self._local_operation_active()
+                or self._pending_commands or self._status_response_timer.isActive()
+                or time.monotonic() < self._auto_storage_retry_at):
+            return
+        self._automatic_storage_active = True
+        self.refresh_storage()
+
     def refresh_storage(self) -> None:
         if not self._storage_allowed("STORAGE LIST"):
             return
@@ -466,6 +482,13 @@ class SerialDeviceBackend(DeviceBackend):
         if kind is None:
             return
         self._storage_timer.stop()
+        automatic = self._automatic_storage_active
+        self._automatic_storage_active = False
+        if kind == "list":
+            if accepted or (automatic and "radio_busy_retry_list" not in message):
+                self._auto_storage_pending = False
+            else:
+                self._auto_storage_retry_at = time.monotonic() + 5.0
         self._storage_kind = None
         self._storage_delete_name = None
         if not accepted:
@@ -477,7 +500,7 @@ class SerialDeviceBackend(DeviceBackend):
         self.status_changed.emit(self._snapshot)
         if self._handshake_ok:
             self._status_poll_timer.start()
-        self.command_finished.emit("STORAGE " + kind.upper(), accepted, message)
+        self.command_finished.emit("STORAGE AUTO LIST" if automatic else "STORAGE " + kind.upper(), accepted, message)
         if accepted and kind == "delete":
             self.refresh_storage()
 
@@ -1345,6 +1368,9 @@ class SerialDeviceBackend(DeviceBackend):
         self._stop_event = threading.Event()
         self._write_queue = queue.Queue()
         self._handshake_ok = False
+        self._auto_storage_pending = True
+        self._automatic_storage_active = False
+        self._auto_storage_retry_at = 0.0
         self._identity_ok = False
         self._has_json_transfer_status = False
         self._handshake_write_pending = False
@@ -1943,6 +1969,9 @@ class SerialDeviceBackend(DeviceBackend):
         self._connection_generation += 1
         self._serial = None
         self._handshake_ok = False
+        self._auto_storage_pending = True
+        self._automatic_storage_active = False
+        self._auto_storage_retry_at = 0.0
         self._identity_ok = False
         self._diagnostics_supported = False
         self._usb_sync_identity = None
@@ -2552,6 +2581,9 @@ class SerialDeviceBackend(DeviceBackend):
             self._finish_pending(True, "ESP STATUS confirmed requested test mode", "TESTMODE")
         self._apply_transfer_status(values)
         self._sample_rx_status(values, rx_fields)
+        if self._auto_storage_pending and capabilities.supports_host_storage:
+            generation = self._connection_generation
+            QTimer.singleShot(0, self, lambda: self._refresh_storage_on_connect(generation))
         self.fresh_status_report.emit()
 
         test_tx_count = int(values.get("test_tx_count", 0) or 0)

@@ -49,6 +49,42 @@ class TestStorageManager(unittest.TestCase):
     def reply(self, backend, **values):
         backend._handle_line(json.dumps({"storage": values}))
 
+    def test_auto_list_after_first_status_once_per_connection(self):
+        backend, sent = self.backend()
+        status = json.dumps(dict(state="Standby", host_storage=True))
+        backend._handle_line(status)
+        backend._handle_line(status)
+        self.app.processEvents()
+        self.assertEqual(sent, ["STORAGE LIST 0"])
+        self.reply(backend, op="list", offset=0, total=0, next=None, files=[], used=0, capacity=512)
+        backend._handle_line(status)
+        self.app.processEvents()
+        self.assertEqual(sent, ["STORAGE LIST 0"])
+        self.assertTrue(backend._storage.available)
+        old = backend._connection_generation
+        backend.disconnect_from_device()
+        backend._serial = SimpleNamespace(close=lambda: None)
+        backend._handle_line(status)
+        backend._refresh_storage_on_connect(old)
+        self.assertEqual(sent, ["STORAGE LIST 0"])
+        self.app.processEvents()
+        self.assertEqual(sent, ["STORAGE LIST 0", "STORAGE LIST 0"])
+
+    def test_auto_list_defers_busy_or_unsupported_board(self):
+        backend, sent = self.backend()
+        for state, supported in (("Standby", False), ("TxBusy", True), ("Standby", True)):
+            backend._handle_line(json.dumps(dict(state=state, host_storage=supported)))
+            self.app.processEvents()
+            self.assertEqual(sent, ["STORAGE LIST 0"] if state == "Standby" and supported else [])
+        self.reply(backend, op="error", message="radio_busy_retry_list")
+        backend._handle_line(json.dumps(dict(state="Standby", host_storage=True)))
+        self.app.processEvents()
+        self.assertEqual(sent, ["STORAGE LIST 0"])
+        backend._auto_storage_retry_at = 0
+        backend._handle_line(json.dumps(dict(state="Standby", host_storage=True)))
+        self.app.processEvents()
+        self.assertEqual(sent, ["STORAGE LIST 0", "STORAGE LIST 0"])
+
     def test_paginated_list_reports_names_sizes_and_usage(self):
         backend, sent = self.backend()
         backend.refresh_storage()
