@@ -37,6 +37,8 @@ def main():
             build_dir = Path(os.environ["LOCALAPPDATA"]) / "RF3Build" / key
         environment["PLATFORMIO_BUILD_DIR"] = str(build_dir)
         if args.build:
+            # sdkconfig_path stays project-local when the build cache is relocated.
+            (base / ".pio").mkdir(exist_ok=True)
             print(f"PlatformIO build directory: {build_dir}", flush=True)
             subprocess.run([sys.executable,"-m","platformio","run","-d",str(base),"-e",build_env],
                            check=True, env=environment)
