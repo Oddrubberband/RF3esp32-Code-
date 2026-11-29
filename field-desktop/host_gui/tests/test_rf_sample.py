@@ -40,6 +40,46 @@ class TestRfSamples(unittest.TestCase):
         values.update(changes)
         self.backend._handle_line(json.dumps(values))
 
+    def test_packet_controls_use_readback_and_gate_old_firmware(self):
+        from rf3_gui.ui.main_window import MainWindow
+        window = MainWindow(self.controller)
+        self.addCleanup(window.close)
+        self.status(state="Standby")
+        self.assertFalse(window.rate_apply.isEnabled())
+        self.status(state="Standby", air_rate_kbps=1000, ack_group=3)
+        self.assertTrue(window.rate_apply.isEnabled())
+        self.assertEqual(window.rate_combo.currentData(), 1000)
+        self.assertEqual(window.group_combo.currentData(), 3)
+        with patch.object(self.backend, "_send_command") as send:
+            window.rate_combo.setCurrentIndex(window.rate_combo.findData(2000))
+            window.rate_apply.click()
+            send.assert_called_once_with("RATE 2000")
+            self.assertIn("1000 kbps", window.rate_readback.text())
+        self.status(state="Standby", air_rate_kbps=2000, ack_group=3)
+        self.assertIn("2000 kbps", window.rate_readback.text())
+        self.status(state="RxListening", air_rate_kbps=2000, ack_group=3)
+        self.assertFalse(window.rate_apply.isEnabled())
+        self.assertFalse(window.group_apply.isEnabled())
+
+    def test_recovery_phase_and_retry_diagnostics_in_export(self):
+        page = MetricsPage(self.controller)
+        self.addCleanup(page.close)
+        self.tx(tx_no_ack=True, tx_bytes="100/100", tx_work=120)
+        self.assertEqual(self.samples[-1][2], "Sending recovery passes")
+        self.tx(tx_id="12340002", tx_bytes="20/100")
+        self.tx(tx_id="12340002", tx_state="Failed", tx_error="retry-exhausted",
+                tx_last_data_seq=1, tx_retry_early=2, tx_retry_timeout=3,
+                tx_retry_transport=1, tx_retry_nack=0, tx_retries=6, ack_group=3)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "test.csv"
+            with patch("rf3_gui.ui.metrics_page.QFileDialog.getSaveFileName", return_value=(str(path), "")):
+                page.export_buttons["TX"].click()
+            with path.open(newline="") as stream:
+                row = list(csv.DictReader(stream))[-1]
+        self.assertEqual([row[k] for k in ("tx_retry_early", "tx_retry_timeout", "tx_retry_transport",
+                                           "tx_retry_nack", "tx_last_data_seq", "terminal_error", "ack_group")],
+                         ["2", "3", "1", "0", "1", "retry-exhausted", "3"])
+
     def test_export_buttons_write_directional_board_history_after_disconnect(self):
         page = MetricsPage(self.controller)
         self.addCleanup(page.close)

@@ -144,6 +144,8 @@ class DeviceSnapshot:
     test_tx_bytes: int = 0
     requested_radio_state: RadioState = RadioState.UNKNOWN
     confirmed_radio_state: RadioState = RadioState.UNKNOWN
+    air_rate_kbps: int | None = None
+    ack_group: int | None = None
     channel: int = DEFAULT_CHANNEL
     power_level: int | None = None
     selected_file: str = ""

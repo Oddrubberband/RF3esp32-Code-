@@ -149,6 +149,30 @@ uint8_t Nrf24::readRfPowerLevel()
     return static_cast<uint8_t>((readReg(0x06) >> 1) & 0x03);
 }
 
+int Nrf24::readAirRateKbps()
+{
+    const uint8_t setup = readReg(0x06);
+    if (!validSnapshot(getStatus(), readReg(0x17)) || (setup & 0x90u)) return 0;
+    switch (setup & 0x28u) {
+        case 0x20: return 250;
+        case 0: return 1000;
+        case 0x08: return 2000;
+        default: return 0;
+    }
+}
+
+bool Nrf24::setAirRateKbps(unsigned kbps)
+{
+    if (kbps != 250 && kbps != 1000 && kbps != 2000) return false;
+    const uint8_t bits = kbps == 250 ? 0x20 : kbps == 2000 ? 0x08 : 0;
+    const uint8_t setup = (packet_rf_setup_ & ~0x28u) | bits;
+    writeReg(0x06, setup);
+    if (!validSnapshot(getStatus(), readReg(0x17)) ||
+        (readReg(0x06) & 0xBE) != (setup & 0xBE)) return false;
+    packet_rf_setup_ = setup;
+    return true;
+}
+
 bool Nrf24::setRfPowerLevel(uint8_t level)
 {
     if (level > 3) {

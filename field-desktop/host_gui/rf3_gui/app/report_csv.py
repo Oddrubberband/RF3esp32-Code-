@@ -13,7 +13,8 @@ COLUMNS = (
     "timestamp_utc", "source", "direction", "transfer_id", "phase", "packet_number",
     "total_packets", "file_crc32_hex", "payload_bytes", "total_bytes", "tx_retries",
     "elapsed_s", "recent_Bps", "average_Bps", "payload_eta_s", "rx_attempt",
-) + FIELDS
+) + FIELDS + ("air_rate_kbps", "ack_group", "tx_retry_early", "tx_retry_timeout",
+              "tx_retry_transport", "tx_retry_nack", "tx_last_data_seq", "terminal_error")
 
 
 class ReportCapture:

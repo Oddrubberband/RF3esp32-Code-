@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 
 #include <array>
 #include <cstddef>
@@ -193,7 +194,10 @@ public:
         acknowledged_packets_ = 0;
         acknowledged_bytes_ = 0;
         retry_count_ = 0;
+        grouped_ = false;
+        window_size_ = 1;
         total_retries_ = 0;
+        early_retries_ = timeout_retries_ = transport_retries_ = nack_retries_ = 0;
         quick_data_acks_ = 0;
         first_data_sent_ms_ = 0;
         early_data_retry_issued_ = false;
@@ -205,6 +209,11 @@ public:
         end_sent_ = false;
         outbound_.fill(0);
     }
+
+    static constexpr unsigned kGroupSize = 3;
+    void enableGroupedAcks(bool enabled) { grouped_ = enabled; }
+    unsigned windowSize() const { return window_size_; }
+    const ProtocolV2::Frame& groupFrame(unsigned i) const { return group_frames_[i]; }
 
     bool outboundFrame(ProtocolV2::Frame& out) const
     {
@@ -246,10 +255,11 @@ public:
             if (early_data_retry_issued_) {
                 // The extra attempt uses the remainder of the original wait.
                 response_deadline_ms_ = first_data_sent_ms_ + data_timeout_ms_;
+                ++early_retries_;
                 ++total_retries_;
             } else {
                 first_data_sent_ms_ = now_ms;
-                if (maximum_retries_ && quick_data_acks_ >= kQuickDataAcksRequired &&
+                if (!grouped_ && maximum_retries_ && quick_data_acks_ >= kQuickDataAcksRequired &&
                     data_timeout_ms_ > kEarlyDataRetryMs) {
                     response_deadline_ms_ = now_ms + kEarlyDataRetryMs;
                 }
@@ -265,7 +275,7 @@ public:
         }
         waiting_for_response_ = false;
         response_deadline_ms_ = now_ms;
-        return scheduleRetry();
+        return scheduleRetry(transport_retries_);
     }
 
     SenderEvent onFrame(const uint8_t* frame, size_t length, uint64_t now_ms)
@@ -342,13 +352,15 @@ public:
 
             case SenderState::WaitingForDataAck:
                 if (packet.type == ProtocolV2::PacketType::Nack) {
+                    if (packet.expected_sequence < current_sequence_ && grouped_) return ignoredResponse();
                     last_activity_ms_ = now_ms;
                     waiting_for_response_ = false;
-                    if (packet.expected_sequence != current_sequence_) {
+                    if (packet.expected_sequence < current_sequence_ ||
+                        packet.expected_sequence >= current_sequence_ + window_size_) {
                         fail(ProtocolV2::ErrorCode::UnexpectedSequence);
                         return SenderEvent::Failed;
                     }
-                    return scheduleRetry();
+                    return scheduleRetry(nack_retries_);
                 }
                 if (packet.type != ProtocolV2::PacketType::Ack) {
                     return ignoredResponse();
@@ -356,7 +368,7 @@ public:
                 if (packet.sequence < current_sequence_) {
                     return ignoredResponse();
                 }
-                if (packet.sequence != current_sequence_) {
+                if (packet.sequence != current_sequence_ + window_size_ - 1) {
                     fail(ProtocolV2::ErrorCode::UnexpectedSequence);
                     return SenderEvent::Failed;
                 }
@@ -364,9 +376,9 @@ public:
                 last_activity_ms_ = now_ms;
                 waiting_for_response_ = false;
                 retry_count_ = 0;
-                ++acknowledged_packets_;
+                acknowledged_packets_ += window_size_;
                 acknowledged_bytes_ += current_payload_length_;
-                ++current_sequence_;
+                current_sequence_ += window_size_;
                 return prepareNextDataOrEnd() ? SenderEvent::OutboundReady
                                               : SenderEvent::Failed;
 
@@ -426,7 +438,7 @@ public:
             }
             RuntimeDiagnostics::global().ack_timeouts.add();
         }
-        return scheduleRetry();
+        return scheduleRetry(timeout_retries_);
     }
 
     SenderEvent cancel(uint64_t now_ms,
@@ -473,6 +485,10 @@ public:
     uint32_t acknowledgedPackets() const { return acknowledged_packets_; }
     uint32_t acknowledgedBytes() const { return acknowledged_bytes_; }
     uint8_t retryCount() const { return retry_count_; }
+    uint32_t earlyRetries() const { return early_retries_; }
+    uint32_t timeoutRetries() const { return timeout_retries_; }
+    uint32_t transportRetries() const { return transport_retries_; }
+    uint32_t nackRetries() const { return nack_retries_; }
     uint32_t totalRetries() const { return total_retries_; }
     uint32_t totalSize() const { return metadata_.total_size; }
     uint32_t totalPackets() const { return metadata_.total_packets; }
@@ -499,6 +515,7 @@ private:
 
     bool prepareNextDataOrEnd()
     {
+        window_size_ = 1;
         if (current_sequence_ >= metadata_.total_packets) {
             ProtocolV2::Packet end{};
             end.type = ProtocolV2::PacketType::End;
@@ -513,16 +530,35 @@ private:
             return true;
         }
 
+        const unsigned remaining = metadata_.total_packets - current_sequence_;
+        window_size_ = grouped_ && remaining > 1 ? std::min<unsigned>(kGroupSize, remaining) : 1;
+        current_payload_length_ = 0;
+        for (unsigned i = 0; i < window_size_; ++i) {
+            ProtocolV2::Packet data{};
+            if (!readData(current_sequence_ + i, data)) return false;
+            if (!ProtocolV2::encode(data, group_frames_[i])) return fail(ProtocolV2::ErrorCode::StateViolation);
+            current_payload_length_ += data.payload_length;
+        }
+        outbound_ = group_frames_[0];
+        outbound_ready_ = true;
+        waiting_for_response_ = false;
+        response_deadline_ms_ = 0;
+        early_data_retry_issued_ = false;
+        state_ = SenderState::WaitingForDataAck;
+        return true;
+    }
+
+    bool readData(uint32_t sequence, ProtocolV2::Packet& data)
+    {
         const size_t expected = ProtocolV2::expectedPayloadLength(
-            metadata_.total_size, metadata_.total_packets, current_sequence_);
-        if (expected == 0 || current_sequence_ > UINT16_MAX) {
+            metadata_.total_size, metadata_.total_packets, sequence);
+        if (expected == 0 || sequence > UINT16_MAX) {
             return fail(ProtocolV2::ErrorCode::UnsupportedSize);
         }
 
-        ProtocolV2::Packet data{};
         data.type = ProtocolV2::PacketType::Data;
         data.transfer_id = transfer_id_;
-        data.sequence = static_cast<uint16_t>(current_sequence_);
+        data.sequence = static_cast<uint16_t>(sequence);
         data.payload_length = static_cast<uint8_t>(expected);
 
         size_t offset = 0;
@@ -539,16 +575,10 @@ private:
             }
         }
 
-        current_payload_length_ = static_cast<uint8_t>(expected);
-        early_data_retry_issued_ = false;
-        if (!setOutbound(data)) {
-            return fail(ProtocolV2::ErrorCode::StateViolation);
-        }
-        state_ = SenderState::WaitingForDataAck;
         return true;
     }
 
-    SenderEvent scheduleRetry()
+    SenderEvent scheduleRetry(uint32_t& reason_count)
     {
         if (state_ == SenderState::WaitingForDataAck) quick_data_acks_ = 0;
         if (retry_count_ >= maximum_retries_) {
@@ -560,6 +590,7 @@ private:
             return SenderEvent::Failed;
         }
         ++retry_count_;
+        ++reason_count;
         ++total_retries_;
         outbound_ready_ = true;
         waiting_for_response_ = false;
@@ -635,11 +666,15 @@ private:
     uint32_t acknowledged_bytes_ = 0;
     uint8_t retry_count_ = 0;
     uint32_t total_retries_ = 0;
+    uint32_t early_retries_ = 0, timeout_retries_ = 0, transport_retries_ = 0, nack_retries_ = 0;
     uint64_t first_data_sent_ms_ = 0;
     uint8_t quick_data_acks_ = 0;
     bool early_data_retry_issued_ = false;
     uint64_t last_activity_ms_ = 0;
     uint64_t response_deadline_ms_ = 0;
+    bool grouped_ = false;
+    unsigned window_size_ = 1;
+    std::array<ProtocolV2::Frame, kGroupSize> group_frames_{};
     ProtocolV2::Frame outbound_{};
     bool outbound_ready_ = false;
     bool waiting_for_response_ = false;

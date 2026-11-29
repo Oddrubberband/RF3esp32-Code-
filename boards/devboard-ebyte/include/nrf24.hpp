@@ -24,6 +24,8 @@ public:
     bool validSnapshot(uint8_t status, uint8_t fifo);
     uint8_t readReg(uint8_t reg);
     uint8_t readRfPowerLevel();
+    int readAirRateKbps();
+    bool setAirRateKbps(unsigned kbps);
     bool setRfPowerLevel(uint8_t level);
     bool disableAutoAck();
     uint8_t readRpd();

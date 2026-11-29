@@ -74,6 +74,8 @@ public:
     bool sleep();
     bool wake();
     bool powerDown();
+    bool setAirRateKbps(unsigned kbps);
+    int readAirRateKbps() { return radio_.readAirRateKbps(); }
     bool setPowerLevel(uint8_t level);
 
     // Continuous-wave (CW) test controls.

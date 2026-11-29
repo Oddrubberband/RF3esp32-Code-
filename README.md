@@ -1,16 +1,10 @@
-# RF3 file transfer for ESP32 and nRF24
+# RF3 R30 firmware and desktop
 
-RF3 Desktop controls the two RF3 boards over USB or Classic Bluetooth. The current Windows app is **RF3 Field Desktop R24**. The current firmware source is **R28** for the 16 MB custom PCB and the 4 MB ESP32 devboard with an EBYTE radio.
-
-- [Download the R24 Windows GUI](https://github.com/Oddrubberband/RF3esp32-Code-/releases/tag/v2026.11.24-field-r24)
-- [Firmware downloads and previous releases](https://github.com/Oddrubberband/RF3esp32-Code-/releases)
-- [Choose the board, build or flash, and verify the firmware ID](START_HERE.md)
-- [Build the GUI or run the software checks](docs/build_and_test.md)
-- [Changes by revision](CHANGELOG.md)
+Use [R30 bench instructions](R30_BENCH.md) to build both board profiles, select packet settings, run the optional SPI comparison and restore R28.
 
 ## Use the Windows GUI
 
-Extract the whole R24 ZIP and open **RF3Desktop.exe**. Keep the `_internal` folder beside the executable. Open **Practice.cmd** to try the GUI without hardware. With hardware, open one GUI window per connected board and choose its USB COM port or outgoing Bluetooth serial port.
+Extract the whole Windows GUI package and open **RF3Desktop.exe**. Keep the `_internal` folder beside the executable. Open **Practice.cmd** to try the GUI without hardware. With hardware, open one GUI window per connected board and choose its USB COM port or outgoing Bluetooth serial port.
 
 Select the same channel and file mode on both boards. Start **Receive** on the destination before sending. In **Reliable (ACK)** mode, look for peer completion and a matching CRC. In **No ACK** mode, sender completion reports that the local board finished sending. The SPIFFS page moves files between the PC and the attached board.
 

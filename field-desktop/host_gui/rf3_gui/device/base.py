@@ -80,6 +80,9 @@ class DeviceBackend(QObject):
     def set_test_mode(self, enabled: bool) -> None:
         raise NotImplementedError
 
+    def set_packet_setting(self, command: str, value: int) -> None:
+        self.command_finished.emit("Packet settings", False, "Packet settings unavailable")
+
     def set_channel(self, channel: int) -> None:
         raise NotImplementedError
 

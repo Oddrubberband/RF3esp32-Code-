@@ -606,6 +606,15 @@ class SerialDeviceBackend(DeviceBackend):
         self.command_finished.emit(command, False, f"Channel must be 0-{maximum}")
         return False
 
+    def set_packet_setting(self, command: str, value: int) -> None:
+        valid = {"RATE": (250, 1000, 2000), "ACKGROUP": (1, 3)}
+        current = self._snapshot.air_rate_kbps if command == "RATE" else self._snapshot.ack_group
+        if (value not in valid.get(command, ()) or current is None or
+                self._snapshot.confirmed_radio_state != RadioState.STANDBY):
+            self.command_finished.emit(command, False, "Packet settings require a supported board in Standby")
+            return
+        self._radio_command(f"{command} {value}", ready=True)
+
     def set_channel(self, channel: int) -> None:
         if not self._valid_channel("CHANNEL", channel):
             return
@@ -2451,6 +2460,12 @@ class SerialDeviceBackend(DeviceBackend):
             lna = None
         if lna is not None:
             self._finish_pending(True, f"ESP reports LNA {lna}", f"FEM LNA {lna.upper()}", confirmed=True)
+        rate = values.get("air_rate_kbps")
+        group = values.get("ack_group")
+        if state == RadioState.STANDBY and rate in (250, 1000, 2000):
+            self._finish_pending(True, f"Radio readback {rate} kbps", f"RATE {rate}", confirmed=True)
+        if group in (1, 3):
+            self._finish_pending(True, f"ESP reports ACK group {group}", f"ACKGROUP {group}", confirmed=True)
         tx_state_text = str(values.get("tx_state") or "")
         loop_text = str(values.get("loop") or "")
         connection_state = (
@@ -2517,6 +2532,9 @@ class SerialDeviceBackend(DeviceBackend):
             test_tx_bytes=int(values.get("test_tx_bytes", 0) or 0),
             confirmed_radio_state=state,
             rx_no_ack=_status_enabled(values.get("rx_no_ack", self._snapshot.rx_no_ack)),
+            air_rate_kbps=rate if rate in (250, 1000, 2000) else (
+                None if state == RadioState.STANDBY else self._snapshot.air_rate_kbps),
+            ack_group=group if group in (1, 3) else None,
             channel=channel if type(channel) is int and 0 <= channel <= 125 else self._snapshot.channel,
             power_level=power_level,
             selected_file=values.get("selected", self._snapshot.selected_file),
@@ -2747,6 +2765,14 @@ class SerialDeviceBackend(DeviceBackend):
         retries = values.get("tx_retries") if direction == "TX" else None
         self.publish_rf_sample(direction, identifier, phase, done, total, {
             "source": "board_status",
+            "air_rate_kbps": values.get("air_rate_kbps") or self._snapshot.air_rate_kbps,
+            "ack_group": values.get("ack_group"),
+            "terminal_error": values.get(f"{prefix}_error") if phase in terminal else None,
+            **({key: values.get(key) for key in (
+                "tx_retry_early", "tx_retry_timeout", "tx_retry_transport", "tx_retry_nack"
+            )} if direction == "TX" else {}),
+            "tx_last_data_seq": values.get("tx_last_data_seq") if direction == "TX" and
+                isinstance(values.get("tx_last_data_seq"), int) and values["tx_last_data_seq"] >= 0 else None,
             "packet_number": sequence[0],
             "total_packets": sequence[1],
             "file_crc32_hex": "0x" + crc.upper() if isinstance(crc, str) and re.fullmatch(r"[0-9a-fA-F]{8}", crc) else None,
@@ -2889,6 +2915,9 @@ class SerialDeviceBackend(DeviceBackend):
         elif transfer_state == TransferState.SENT_UNCONFIRMED:
             message += "; sent locally without ACK; receiver delivery is unconfirmed"
         phase = "SentUnconfirmed" if transfer_state == TransferState.SENT_UNCONFIRMED else transfer_state.value
+        if mode is True and tx_state == "SendingData" and total > 0 and sent == total:
+            phase = "Sending recovery passes"
+            message = f"RF {tx_id} | Sending recovery passes"
         if transfer_state != TransferState.FAILED or tx_state == "Failed":
             self._emit_rf_sample("TX", tx_id, phase, sent, total, values,
                                  allow_terminal=self._rf_tx_name is not None)
@@ -3012,7 +3041,7 @@ class SerialDeviceBackend(DeviceBackend):
             if command.startswith("TEXT "):
                 self.text_message_received.emit("tx", command[len("TEXT "):])
             self._finish_pending(True, line, command)
-            if command.startswith(("TESTMODE", "TESTTX", "TEXT ")):
+            if command.startswith(("TESTMODE", "TESTTX", "TEXT ", "RATE ", "ACKGROUP ")):
                 self.request_status()
             return True
         if line.startswith("ERR "):
@@ -3153,7 +3182,7 @@ class SerialDeviceBackend(DeviceBackend):
                         if item == expected_prefix or item.startswith(expected_prefix + " ")), None)
         if command is None:
             return
-        if command.startswith(("FEM ANT ", "FEM LNA ")) and accepted and not confirmed:
+        if command.startswith(("FEM ANT ", "FEM LNA ", "RATE ", "ACKGROUP ")) and accepted and not confirmed:
             return  # The matching antenna in STATUS confirms the switch.
         self._pending_commands.remove(command)
         self._command_deadlines.pop(command, None)

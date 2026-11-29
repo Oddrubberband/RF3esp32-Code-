@@ -88,6 +88,8 @@ const char* loopModeName(LoopMode mode){
 }
 class FakeRadioManager {
 public:
+    int rate=250; int readAirRateKbps() const{return rate;}
+    bool setAirRateKbps(unsigned value_kbps){rate=static_cast<int>(value_kbps); return true;}
     RadioStatus value{};
     unsigned refresh_count=0, send_attempts=0;
     bool send_success=false, ack_disable_success=true;
@@ -192,6 +194,7 @@ public:
     struct Incoming {std::FILE* file=nullptr;} incoming_file_;
     Delivery::Rx file_meter_,text_meter_; std::vector<Delivery::Row> pending_delivery_;
     FakeReceiver receiver_;
+    bool grouped_ack_=false;
     bool rx_no_ack_mode_=false, rx_no_ack_requested_=false;
     LoopConfig loop_config_;
     std::vector<std::string> replies;

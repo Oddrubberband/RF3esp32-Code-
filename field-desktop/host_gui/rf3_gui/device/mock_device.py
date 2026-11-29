@@ -221,6 +221,16 @@ class MockDeviceBackend(DeviceBackend):
             return
         self._begin_transfer(len(self._stored_files[remote_name]), remote_name, None, "TXHEX")
 
+    def set_packet_setting(self, command: str, value: int) -> None:
+        valid = {"RATE": (250, 1000, 2000), "ACKGROUP": (1, 3)}
+        if (not self._require_connected(command) or value not in valid.get(command, ())
+                or self._snapshot.confirmed_radio_state != RadioState.STANDBY):
+            return
+        fields = {"air_rate_kbps" if command == "RATE" else "ack_group": value}
+        self._snapshot = self._replace_snapshot(**fields)
+        self.status_changed.emit(self._snapshot)
+        self.command_finished.emit(command, True, f"Practice setting {value}")
+
     def set_channel(self, channel: int) -> None:
         command = console_protocol.channel_command(channel)
         if not self._require_connected(command):
@@ -518,6 +528,7 @@ class MockDeviceBackend(DeviceBackend):
             connection_state=ConnectionState.CONNECTED,
             requested_radio_state=RadioState.STANDBY,
             confirmed_radio_state=RadioState.STANDBY,
+            air_rate_kbps=250, ack_group=1,
             channel=self._snapshot.channel,
             power_level=self._snapshot.power_level,
             telemetry=Telemetry(battery_percent=self._battery_percent),

@@ -394,6 +394,26 @@ class MainWindow(QMainWindow):
         channel_row.addWidget(self.apply_channel_button)
         layout.addLayout(channel_row)
 
+        self.rate_combo = FieldComboBox()
+        for label, rate in (("250 kbps", 250), ("1 Mbps", 1000), ("2 Mbps", 2000)):
+            self.rate_combo.addItem(label, rate)
+        self.group_combo = FieldComboBox()
+        self.group_combo.addItem("Per packet", 1)
+        self.group_combo.addItem("Grouped ×3 (experimental)", 3)
+        self.rate_apply = QPushButton("Set rate")
+        self.group_apply = QPushButton("Set ACKs")
+        self.rate_readback = QLabel()
+        for label, combo, button in (("Air rate", self.rate_combo, self.rate_apply),
+                                     ("Reliable ACKs", self.group_combo, self.group_apply)):
+            row = QHBoxLayout()
+            row.addWidget(QLabel(label))
+            row.addWidget(combo)
+            row.addWidget(button)
+            layout.addLayout(row)
+        layout.addWidget(self.rate_readback)
+        self.rate_combo.setToolTip("Set the same air rate on both radios in Standby.")
+        self.group_combo.setToolTip("Reliable file transfers only. Select the same setting on both boards.")
+
         power_row = QHBoxLayout()
         self.power_combo = FieldComboBox()
         for level in range(4):
@@ -669,6 +689,10 @@ class MainWindow(QMainWindow):
         self.battery_reset_button.clicked.connect(self._controller.reset_battery_cutoff)
         self.nrf_rail_on_button.clicked.connect(lambda: self._controller.set_nrf_rail(True))
         self.nrf_rail_off_button.clicked.connect(lambda: self._controller.set_nrf_rail(False))
+        self.rate_apply.clicked.connect(lambda: self._controller.set_packet_setting("RATE", self.rate_combo.currentData()))
+        self.group_apply.clicked.connect(lambda: self._controller.set_packet_setting("ACKGROUP", self.group_combo.currentData()))
+        self.rate_combo.currentIndexChanged.connect(lambda: self._mark_draft("rate"))
+        self.group_combo.currentIndexChanged.connect(lambda: self._mark_draft("ack_group"))
         self.apply_channel_button.clicked.connect(self._set_channel)
         self.apply_power_button.clicked.connect(self._set_power)
         self.fem_antenna_button.clicked.connect(
@@ -721,7 +745,9 @@ class MainWindow(QMainWindow):
             return
         self._syncing_drafts = True
         try:
-            for name, widget, value in (("channel", self.channel_spin, snapshot.channel),
+            for name, widget, value in (("rate", self.rate_combo, snapshot.air_rate_kbps),
+                                        ("ack_group", self.group_combo, snapshot.ack_group),
+                                        ("channel", self.channel_spin, snapshot.channel),
                                         ("cw_channel", self.cw_channel_spin, snapshot.channel),
                                         ("power", self.power_combo, snapshot.power_level),
                                         ("cw_power", self.cw_power_combo, snapshot.power_level)):
@@ -1048,6 +1074,15 @@ class MainWindow(QMainWindow):
         self.sleep_button.setEnabled(rf_ready)
         self.wake_button.setEnabled(controls_enabled)
         self.power_down_button.setEnabled(controls_enabled)
+        packet_idle = controls_enabled and snapshot.confirmed_radio_state == RadioState.STANDBY
+        for combo, button, supported in ((self.rate_combo, self.rate_apply, snapshot.air_rate_kbps),
+                                         (self.group_combo, self.group_apply, snapshot.ack_group)):
+            combo.setEnabled(packet_idle and supported is not None)
+            button.setEnabled(combo.isEnabled())
+        reported = snapshot.air_rate_kbps
+        ack = {1: "per packet", 3: "groups of 3"}.get(snapshot.ack_group, "unknown")
+        self.rate_readback.setText(f"Board: {reported} kbps · ACKs: {ack}" if connected and reported
+                                   else "Board packet settings unavailable")
         self.apply_channel_button.setEnabled(controls_enabled)
         self.apply_power_button.setEnabled(rf_ready)
         self.transmit_button.setText("Upload && Verify" if snapshot.test_mode else "Transmit (No ACK)" if no_ack else "Transmit")

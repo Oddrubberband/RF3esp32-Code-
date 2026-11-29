@@ -1,5 +1,10 @@
 #pragma once
 
+#ifndef RF3_RADIO_SPI_HZ
+#define RF3_RADIO_SPI_HZ 1000000
+#endif
+static_assert(RF3_RADIO_SPI_HZ == 1000000 || RF3_RADIO_SPI_HZ == 2000000);
+
 #include <atomic>
 
 #include "nrf24_hal.hpp"
@@ -28,7 +33,7 @@ struct Esp32Nrf24Config {
     gpio_num_t csn_pin  = static_cast<gpio_num_t>(NRF24_CSN_PIN);   // SPI chip select for register and payload access.
     gpio_num_t irq_pin  = static_cast<gpio_num_t>(NRF24_IRQ_PIN);   // Active-low interrupt pin from the nRF24; set to kNoIrqPin if your module does not wire IRQ.
 
-    int spi_clock_hz = 1000000;          // Conservative bus speed for reliable module bring-up.
+    int spi_clock_hz = RF3_RADIO_SPI_HZ;          // Conservative bus speed for reliable module bring-up.
 };
 
 // Esp32Nrf24Hal is the Espressif IoT Development Framework (ESP-IDF)-specific

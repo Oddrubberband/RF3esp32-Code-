@@ -59,7 +59,7 @@ class Reading:
         if len(parts) != 14 or parts[0] != "DELIVERY1":
             raise ValueError("Invalid delivery record")
         _, board, direction, mode, identity, instance, *values = parts
-        if (board not in BOARDS or direction not in {"TX", "RX"} or mode not in {"ack", "noack", "text"}
+        if (board not in BOARDS or direction not in {"TX", "RX"} or mode not in {"ack", "group3", "noack", "text"}
                 or not HEX.fullmatch(identity) or int(identity,16)==0 or not HEX.fullmatch(instance)
                 or values[-1] not in STATES or any(f not in {"0","1"} for f in values[5:7])):
             raise ValueError("Invalid delivery record fields")
@@ -187,7 +187,7 @@ class DeliveryBook:
             complete = False
         # A closed ACK sender can prove delivery even if an imported receiver
         # report was saved while still observing or has no usable packet count.
-        acknowledged = (row.mode == "ack" and tx and tx.closed and tx.received is not None
+        acknowledged = (row.mode in {"ack", "group3"} and tx and tx.closed and tx.received is not None
                         and (not complete or received is None))
         if acknowledged:
             received = tx.received

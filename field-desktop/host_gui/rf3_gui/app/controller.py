@@ -180,6 +180,9 @@ class AppController(QObject):
         self.log_event.emit("info", f"Selected file {path.name}")
         return True
 
+    def set_packet_setting(self, command: str, value: int) -> None:
+        self._backend.set_packet_setting(command, value)
+
     def set_channel(self, channel: int) -> None:
         self._backend.set_channel(channel)
 

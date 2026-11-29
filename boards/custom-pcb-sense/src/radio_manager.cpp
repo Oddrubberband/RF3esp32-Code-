@@ -263,6 +263,15 @@ bool RadioManager::powerDown()
     return false;
 }
 
+bool RadioManager::setAirRateKbps(unsigned kbps)
+{
+    if (!initialized_ || status_.state != RadioState::Standby) return false;
+    if (radio_.setAirRateKbps(kbps)) return true;
+    status_.state = RadioState::Fault;
+    status_.last_fault = 9;
+    return false;
+}
+
 bool RadioManager::setPowerLevel(uint8_t level)
 {
     if (radio_.setRfPowerLevel(level)) {

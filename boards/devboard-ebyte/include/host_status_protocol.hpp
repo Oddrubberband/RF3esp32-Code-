@@ -13,7 +13,7 @@
 // The same complete status contract is serialized for USB and Classic SPP.
 // No live hardware or task primitives are used by this wire-format helper.
 namespace HostStatusProtocol {
-constexpr size_t kMaxResponseBytes = 2302;  // CRLF occupies the other two bytes.
+constexpr size_t kMaxResponseBytes = 2558;  // CRLF occupies the other two bytes.
 struct Transfer {
     const char* state_name = "Idle";
     const char* error_name = "none";
@@ -23,7 +23,9 @@ struct Transfer {
     uint32_t total = 0;
     uint32_t sequence = 0;
     uint32_t packets = 0;
+    int last_data_seq = -1;
     uint32_t retries = 0;
+    uint32_t early = 0, timeout = 0, transport = 0, nack = 0;
     uint32_t work = 0;
     uint32_t attempt = 0;
     uint32_t crc32 = 0;
@@ -41,6 +43,8 @@ struct Snapshot {
     std::string selected_name;
     uint8_t channel = 76;
     int power_level = -1;
+    int air_rate_kbps = 0;
+    unsigned ack_group = 1;
     bool tx_ok = false;
     bool test_mode = false;
     uint32_t test_tx_count = 0;
@@ -114,6 +118,8 @@ inline std::string json(const Snapshot& s)
     if (s.usb_sync) boolean("usb_sync", true);
     // The -1 sentinel is retained on the wire for old hosts; new hosts render Unknown.
     number("power", s.power_level);
+    number("air_rate_kbps", s.air_rate_kbps);
+    number("ack_group", s.ack_group);
     boolean("tx_ok", s.tx_ok);
     boolean("tx_timeout", s.tx_timeout);
     number("rx_packets", s.rx_packets);
@@ -158,7 +164,12 @@ inline std::string json(const Snapshot& s)
     };
     transfer("tx", s.tx);
     text("tx_file", s.tx.file_name);
+    number("tx_last_data_seq", s.tx.last_data_seq);
     number("tx_retries", s.tx.retries);
+    number("tx_retry_early", s.tx.early);
+    number("tx_retry_timeout", s.tx.timeout);
+    number("tx_retry_transport", s.tx.transport);
+    number("tx_retry_nack", s.tx.nack);
     boolean("peer_complete", s.tx.peer_complete);
     boolean("tx_no_ack", s.tx.no_ack);
     if (s.tx.no_ack) number("tx_work", s.tx.work);

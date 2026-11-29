@@ -5,7 +5,7 @@
 # firmware project.
 cmake_minimum_required(VERSION 3.16.0)
 # Identify this local candidate rather than inheriting a parent checkout tag.
-set(PROJECT_VER "RF3-R28-CUSTOM")
+set(PROJECT_VER "RF3-R30-CUSTOM")
 # Treat src/ as an extra component directory so its own CMake build list
 # (CMakeLists) can register the firmware sources and dependencies.
 set(EXTRA_COMPONENT_DIRS src)
