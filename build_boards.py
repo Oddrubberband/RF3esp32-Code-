@@ -3,6 +3,7 @@ from pathlib import Path
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -25,9 +26,21 @@ def main():
             continue
         base = ROOT/"boards"/folder
         build_env = env if args.spi_mhz == 1 else env + "_spi2"
+        build_dir = base / ".pio" / "build"
+        environment = os.environ.copy()
+        if environment.get("PLATFORMIO_BUILD_DIR"):
+            build_dir = base / Path(environment["PLATFORMIO_BUILD_DIR"])
+        elif os.name == "nt" and len(str(build_dir)) > 100:
+            # ESP-IDF's bootloader CMake reply names can exceed Win32 MAX_PATH.
+            # Separate checkouts and board projects must have independent caches.
+            key = hashlib.sha256(os.path.normcase(str(base)).encode()).hexdigest()[:12]
+            build_dir = Path(os.environ["LOCALAPPDATA"]) / "RF3Build" / key
+        environment["PLATFORMIO_BUILD_DIR"] = str(build_dir)
         if args.build:
-            subprocess.run([sys.executable,"-m","platformio","run","-d",str(base),"-e",build_env],check=True)
-        source = base/".pio/build"/build_env
+            print(f"PlatformIO build directory: {build_dir}", flush=True)
+            subprocess.run([sys.executable,"-m","platformio","run","-d",str(base),"-e",build_env],
+                           check=True, env=environment)
+        source = build_dir / build_env
         target = base/"firmware"/env
         target.mkdir(exist_ok=True,parents=True)
         hashes = {}
