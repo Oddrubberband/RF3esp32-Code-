@@ -222,7 +222,7 @@ class MockDeviceBackend(DeviceBackend):
         self._begin_transfer(len(self._stored_files[remote_name]), remote_name, None, "TXHEX")
 
     def set_packet_setting(self, command: str, value: int) -> None:
-        valid = {"RATE": (250, 1000, 2000), "ACKGROUP": (1, 3)}
+        valid = {"RATE": (250, 1000, 2000), "ACKGROUP": (0, 1, 3, 6, 12, 24)}
         if (not self._require_connected(command) or value not in valid.get(command, ())
                 or self._snapshot.confirmed_radio_state != RadioState.STANDBY):
             return

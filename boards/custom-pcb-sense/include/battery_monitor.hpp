@@ -38,8 +38,19 @@ inline constexpr SensePoint kSenseCalibration[] = {
     {2781300, 25500},
 };
 
+// Connected custom PCB, 23.000 V on the pack meter, GPIO34 DMM 2.27 V.
+// R34 displayed 19.302 V (four-interval mean); its table offset was -1.481 V.
+// Original table result at that operating point: 20.783 V.
+inline constexpr int64_t kPackOffsetUv = (23000LL - 20783LL) * 1000;
 inline int64_t packUvForSenseUv(int sense_uv)
 {
+    // Below the first bench point, interpolate to zero. The positive
+    // pack offset should not manufacture a battery voltage at zero input.
+    const auto& first = kSenseCalibration[0];
+    if (sense_uv < first.sense_uv) {
+        const int64_t first_pack_uv = first.pack_mv * 1000LL + kPackOffsetUv;
+        return (std::max(0, sense_uv) * first_pack_uv + first.sense_uv / 2) / first.sense_uv;
+    }
     const size_t count = sizeof(kSenseCalibration) / sizeof(kSenseCalibration[0]);
     size_t upper = 1;
     while (upper < count - 1 && sense_uv > kSenseCalibration[upper].sense_uv) ++upper;
@@ -50,7 +61,7 @@ inline int64_t packUvForSenseUv(int sense_uv)
         (b.pack_mv - a.pack_mv) * 1000;
     const int64_t offset = (numerator + (numerator >= 0 ? denominator / 2 : -denominator / 2)) /
         denominator;
-    return std::max<int64_t>(0, static_cast<int64_t>(a.pack_mv) * 1000 + offset);
+    return std::max<int64_t>(0, static_cast<int64_t>(a.pack_mv) * 1000 + offset + kPackOffsetUv);
 }
 
 inline int percentForCellMv(int mv)

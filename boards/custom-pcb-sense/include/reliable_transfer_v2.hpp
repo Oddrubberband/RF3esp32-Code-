@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "protocol_v2.hpp"
+#include "selective_ack.hpp"
 #include "gap_file.hpp"
 #include "runtime_diagnostics.hpp"
 
@@ -195,6 +196,7 @@ public:
         acknowledged_bytes_ = 0;
         retry_count_ = 0;
         grouped_ = false;
+        window_limit_ = kGroupSize;
         window_size_ = 1;
         total_retries_ = 0;
         early_retries_ = timeout_retries_ = transport_retries_ = nack_retries_ = 0;
@@ -212,6 +214,7 @@ public:
 
     static constexpr unsigned kGroupSize = 3;
     void enableGroupedAcks(bool enabled) { grouped_ = enabled; }
+    void setWindowLimit(unsigned n) { if (n >= 1 && n <= SelectiveAck::kMax) window_limit_ = n; }
     unsigned windowSize() const { return window_size_; }
     const ProtocolV2::Frame& groupFrame(unsigned i) const { return group_frames_[i]; }
 
@@ -531,7 +534,7 @@ private:
         }
 
         const unsigned remaining = metadata_.total_packets - current_sequence_;
-        window_size_ = grouped_ && remaining > 1 ? std::min<unsigned>(kGroupSize, remaining) : 1;
+        window_size_ = grouped_ && remaining > 1 ? std::min<unsigned>(window_limit_, remaining) : 1;
         current_payload_length_ = 0;
         for (unsigned i = 0; i < window_size_; ++i) {
             ProtocolV2::Packet data{};
@@ -661,7 +664,7 @@ private:
     Metadata metadata_{};
     uint32_t transfer_id_ = 0;
     uint32_t current_sequence_ = 0;
-    uint8_t current_payload_length_ = 0;
+    uint16_t current_payload_length_ = 0;
     uint32_t acknowledged_packets_ = 0;
     uint32_t acknowledged_bytes_ = 0;
     uint8_t retry_count_ = 0;
@@ -674,7 +677,8 @@ private:
     uint64_t response_deadline_ms_ = 0;
     bool grouped_ = false;
     unsigned window_size_ = 1;
-    std::array<ProtocolV2::Frame, kGroupSize> group_frames_{};
+    unsigned window_limit_ = kGroupSize;
+    std::array<ProtocolV2::Frame, SelectiveAck::kMax> group_frames_{};
     ProtocolV2::Frame outbound_{};
     bool outbound_ready_ = false;
     bool waiting_for_response_ = false;

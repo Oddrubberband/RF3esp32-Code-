@@ -84,6 +84,8 @@ int main(int argc, char**)
     s.tx.bytes = s.tx.total = s.tx.sequence = s.tx.packets = s.tx.retries = UINT32_MAX;
     s.rx.bytes = s.rx.total = s.rx.sequence = s.rx.packets = UINT32_MAX;
     s.last_fault = std::numeric_limits<int>::min();
+    s.tx.window_last = s.tx.window_peak = 24;
+    s.tx.repair_frames = UINT32_MAX;
     json_line = json(s);
     assert(json_line.find("\"battery_mv\":35000") != std::string::npos);
     assert(json_line.find("\"battery_estimated_mv\":34900") != std::string::npos);

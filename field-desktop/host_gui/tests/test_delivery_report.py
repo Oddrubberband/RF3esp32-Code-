@@ -13,6 +13,36 @@ def event(direction="TX", mode="noack", counts="1000 1000 -1 -1 0 0 1 SentUnconf
     return Reading.parse(f"DELIVERY1 {board} {direction} {mode} {identity} {instance} {counts}")
 
 class DeliveryTest(unittest.TestCase):
+    def test_bitmap_mode_csv(self):
+        report = ReportCapture()
+        report.delivery.observe(event(mode="bitmap", counts="24 24 24 -1 1 1 1 Completed"))
+        with TemporaryDirectory() as d:
+            path = Path(d) / "bitmap.csv"
+            report.save("TX", path)
+            peer = DeliveryBook()
+            peer.import_csv(path)
+            self.assertEqual(next(iter(peer.local.values())).mode, "bitmap")
+
+    def test_combined_export_keeps_both_sample_streams_and_summary_timing(self):
+        from rf3_gui.app.live_metrics import Trace
+        report = ReportCapture()
+        self.addCleanup(report.close)
+        for direction in ("TX","RX"):
+            trace = Trace("0000A104", 240, 10, 0)
+            trace.add("Completed",240,12)
+            report.record(direction,trace,{})
+        row = event(mode="bitmap",counts="12 12 12 -1 0 1 1 Completed")
+        report.delivery.observe(row)
+        report.performance_by_row[row.key]=(2,120,"none")
+        with TemporaryDirectory() as folder:
+            path=Path(folder)/"both.csv"
+            report.save("Both",path)
+            with path.open(newline="") as file:
+                rows=list(csv.DictReader(file))
+            self.assertEqual([r["direction"] for r in rows[:2]], ["TX","RX"])
+            self.assertEqual(rows[-1]["average_Bps"],"120")
+            self.assertEqual(rows[-1]["record_type"],"summary")
+
     def test_no_receiver_unknown(self):
         book=DeliveryBook();book.observe(event())
         row,=book.rows()

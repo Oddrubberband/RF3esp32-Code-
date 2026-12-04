@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -62,6 +62,9 @@ class MainWindow(QMainWindow):
         self._draft_dirty: set[str] = set()
         self._syncing_drafts = False
         self._drafts_initialized = False
+        self._delete_queue = []
+        self._delete_waiting = None
+        self._delete_acked = False
         self._connection_epoch = 0
         self._was_connected = False
         self._closing = False
@@ -98,7 +101,7 @@ class MainWindow(QMainWindow):
         self.storage_table = QTableWidget(0, 2)
         self.storage_table.setHorizontalHeaderLabels(["File name", "Size (bytes)"])
         self.storage_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.storage_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.storage_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.storage_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.storage_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.storage_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
@@ -107,10 +110,12 @@ class MainWindow(QMainWindow):
         self.storage_refresh_button = QPushButton("Refresh Files")
         self.storage_import_button = QPushButton("Import from PC")
         self.storage_export_button = QPushButton("Export to PC")
+        self.storage_all_button = QPushButton("Select all")
+        self.storage_all_button.clicked.connect(self.storage_table.selectAll)
         self.storage_delete_button = QPushButton("Delete from SPIFFS")
         self.storage_delete_button.setToolTip("Delete the selected file after confirmation; stop radio activity first")
         for button in (self.storage_refresh_button, self.storage_import_button,
-                       self.storage_export_button, self.storage_delete_button):
+                       self.storage_export_button, self.storage_all_button, self.storage_delete_button):
             buttons.addWidget(button)
         layout.addLayout(buttons)
         tx_buttons = QHBoxLayout()
@@ -133,28 +138,31 @@ class MainWindow(QMainWindow):
 
     def _selected_storage_file(self):
         selected = self.storage_table.selectionModel().selectedRows()
-        if not selected:
+        if len(selected) != 1:
             return None
         row = selected[0].row()
         files = self._controller.storage.files
         return files[row] if row < len(files) else None
 
     def _apply_storage_listing(self, listing: StorageListing) -> None:
-        selected = self.storage_table.selectionModel().selectedRows()
-        old_item = self.storage_table.item(selected[0].row(), 0) if selected else None
-        selected_name = old_item.text() if old_item else None
+        old_names = {item.text() for item in self.storage_table.selectedItems() if item.column() == 0}
         self.storage_table.setRowCount(len(listing.files))
-        selected_row = -1
+        self.storage_table.clearSelection()
+        from PySide6.QtCore import QItemSelectionModel
         for row, entry in enumerate(listing.files):
             self.storage_table.setItem(row, 0, QTableWidgetItem(entry.name))
             self.storage_table.setItem(row, 1, QTableWidgetItem(str(entry.size)))
-            if selected_name == entry.name:
-                selected_row = row
-        if selected_row >= 0:
-            self.storage_table.selectRow(selected_row)
-        else:
-            self.storage_table.clearSelection()
-            self.storage_table.setCurrentCell(-1, -1)
+            if entry.name in old_names:
+                index = self.storage_table.model().index(row, 0)
+                self.storage_table.selectionModel().select(index, QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
+        if self._delete_waiting and self._delete_acked and listing.available:
+            if self._delete_waiting in {f.name for f in listing.files}:
+                self._clear_delete_queue("Deletion could not be verified. Remaining files were kept.")
+            else:
+                self._delete_waiting = None
+                self._delete_acked = False
+                epoch = self._connection_epoch
+                QTimer.singleShot(0, lambda: self._delete_next(epoch))
         online = self._controller.snapshot.connection_state in {ConnectionState.CONNECTED, ConnectionState.BUSY}
         valid_capacity = online and listing.available and 0 <= listing.used <= listing.capacity and listing.capacity > 0
         self.capacity_bar.setVisible(valid_capacity)
@@ -176,13 +184,15 @@ class MainWindow(QMainWindow):
         ready = (snapshot.connection_state == ConnectionState.CONNECTED
                  and snapshot.capabilities.supports_host_storage and self._pending_test_mode is None)
         entry = self._selected_storage_file()
+        ready = ready and not (self._delete_queue or self._delete_waiting)
         listed = self._controller.storage.available
+        self.storage_all_button.setEnabled(ready and listed and self.storage_table.rowCount() > 0)
         self.storage_refresh_button.setEnabled(ready)
         self.storage_import_button.setEnabled(ready and listed and snapshot.capabilities.supports_host_file_upload
                                               and snapshot.capabilities.supports_host_file_download)
         self.storage_export_button.setEnabled(ready and listed and entry is not None
                                               and snapshot.capabilities.supports_host_file_download)
-        self.storage_delete_button.setEnabled(ready and listed and entry is not None
+        self.storage_delete_button.setEnabled(ready and listed and bool(self.storage_table.selectionModel().selectedRows())
                                               and snapshot.confirmed_radio_state not in
                                               {RadioState.RX_LISTENING, RadioState.TX_BUSY, RadioState.CW_TEST})
         can_select = (ready and listed and entry is not None
@@ -249,15 +259,47 @@ class MainWindow(QMainWindow):
 
     def _delete_storage_file(self) -> None:
         epoch = self._connection_epoch
-        entry = self._selected_storage_file()
-        if entry is None:
+        files = self._controller.storage.files
+        selected = [files[i.row()] for i in self.storage_table.selectionModel().selectedRows() if i.row() < len(files)]
+        if not selected or self._delete_waiting or self._delete_queue:
             return
-        answer = QMessageBox.question(self, "Delete SPIFFS file?",
-                                      f"Delete {entry.name} ({entry.size:,} bytes) from the connected ESP32?",
-                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                                      QMessageBox.StandardButton.No)
+        description = selected[0].name if len(selected) == 1 else f"all {len(selected)} selected files"
+        answer = QMessageBox.question(self, "Delete SPIFFS files?",
+            f"Permanently delete {description} ({sum(f.size for f in selected):,} bytes) from the connected ESP32?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
         if answer == QMessageBox.StandardButton.Yes and self._dialog_connection_valid(epoch):
-            self._controller.delete_file(entry.name)
+            if len(selected) == 1:
+                self._controller.delete_file(selected[0].name)
+                return
+            self._delete_queue = [(f.name, f.size) for f in selected]
+            self._delete_next(epoch)
+
+    def _clear_delete_queue(self, message):
+        self._delete_queue.clear()
+        self._delete_waiting = None
+        self._delete_acked = False
+        self.storage_operation.setText(message)
+
+    def _delete_next(self, epoch):
+        if self._closing or epoch != self._connection_epoch:
+            return
+        if not self._delete_queue:
+            self.storage_operation.setText("Selected files deleted and listing refreshed.")
+            self._apply_storage_controls()
+            return
+        name, size = self._delete_queue[0]
+        listing = self._controller.storage
+        if (not self._dialog_connection_valid(epoch) or not listing.available or
+                (name, size) not in {(f.name, f.size) for f in listing.files} or
+                self._controller.snapshot.confirmed_radio_state in {RadioState.TX_BUSY, RadioState.RX_LISTENING, RadioState.CW_TEST}):
+            self._clear_delete_queue("Board or file changed. Remaining files were kept.")
+            self._apply_storage_controls()
+            return
+        self._delete_queue.pop(0)
+        self._delete_waiting = name
+        self._delete_acked = False
+        self._apply_storage_controls()
+        self._controller.delete_file(name)
 
     def _build_connection_group(self) -> QGroupBox:
         group = QGroupBox("Choose a board")
@@ -400,6 +442,9 @@ class MainWindow(QMainWindow):
         self.group_combo = FieldComboBox()
         self.group_combo.addItem("Per packet", 1)
         self.group_combo.addItem("Grouped ×3 (experimental)", 3)
+        for count in (6, 12, 24):
+            self.group_combo.addItem(f"Fixed ×{count} (R39)", count)
+        self.group_combo.addItem("Adaptive ×1–24 (R39)", 0)
         self.rate_apply = QPushButton("Set rate")
         self.group_apply = QPushButton("Set ACKs")
         self.rate_readback = QLabel()
@@ -573,6 +618,10 @@ class MainWindow(QMainWindow):
         self.live_text_output.setReadOnly(True)
         self.live_text_output.setMaximumBlockCount(500)
         self.live_text_output.setMinimumHeight(100)
+        self.morse_preview = QLabel()
+        self.morse_preview.setWordWrap(True)
+        self.morse_preview.setAccessibleName("Incoming Morse")
+        self.morse_preview.hide()
         self.live_text_edit = QLineEdit()
         self.live_text_edit.setMaxLength(TEXT_MESSAGE_MAX_BYTES)
         self.live_text_edit.setPlaceholderText("Message")
@@ -633,6 +682,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.cw_off_spin, 6, 2)
         layout.addWidget(self.cw_loop_button, 6, 3)
         layout.addWidget(self.cw_stop_button, 6, 4)
+        layout.addWidget(self.morse_preview, 7, 0, 1, 5)
         layout.setColumnStretch(1, 1)
         layout.setColumnStretch(3, 1)
 
@@ -804,7 +854,10 @@ class MainWindow(QMainWindow):
         self.channel_spin.setMaximum(snapshot.capabilities.max_channel)
         self.cw_channel_spin.setMaximum(snapshot.capabilities.max_channel)
         if connected != self._was_connected:
+            self.morse_preview.hide()
             self._connection_epoch += 1
+            if self._delete_queue or self._delete_waiting:
+                self._clear_delete_queue("Board disconnected. Bulk deletion stopped.")
             self._was_connected = connected
             self.capacity_bar.hide()
             self.storage_summary.setText("Waiting for the SPIFFS listing." if connected else "Connect to view board storage.")
@@ -870,9 +923,9 @@ class MainWindow(QMainWindow):
             self.fem_lna_button.setEnabled(False)
             self.fem_lna_button.setToolTip("Available on boards that report receive LNA control.")
 
-        board_power_controls = (connected and not busy and self._pending_test_mode is None
-                                and snapshot.capabilities.supports_board_power
-                                and snapshot.confirmed_radio_state != RadioState.RX_LISTENING)
+        power_controls_ready = (connected and not busy and self._pending_test_mode is None
+                                and snapshot.capabilities.supports_board_power)
+        board_power_controls = power_controls_ready and snapshot.confirmed_radio_state != RadioState.RX_LISTENING
         self.nrf_rail_on_button.setEnabled(board_power_controls and bt.nrf_rail is False and not bt.battery_cutoff)
         self.nrf_rail_off_button.setEnabled(board_power_controls and bt.nrf_rail is True)
 
@@ -940,21 +993,27 @@ class MainWindow(QMainWindow):
             latest = "pending" if t.battery_interval_mv is None else f"{t.battery_interval_mv/1000:.3f} V"
             rolling = "pending" if t.battery_mv is None else f"{t.battery_mv/1000:.3f} V"
             self.battery_voltage_value.setText(f"{latest} (1 s)  |  {rolling} (4-interval mean)")
-            self.battery_voltage_value.setToolTip("Measured pack voltage. GPIO15 stays enabled. Firmware cutoff is disabled.")
+            self.battery_voltage_value.setToolTip(
+                "GPIO15 latches off after five valid 1 s intervals below 20.400 V. Reset requires a fresh interval of at least 21.000 V."
+                if t.battery_latch_enabled else "Measured pack voltage. GPIO15 stays enabled. Firmware cutoff is disabled.")
             detail = {"startup":"Waiting for first reading", "averaging":"Sampling for 1 s",
                       "fresh":"Interval complete", "held":"Sampling deferred by radio activity or timing",
-                      "sensor_error":"ADC reading unavailable", "stale":"Waiting for a new interval"}.get(t.battery_state, "Waiting")
+                      "sensor_error":"ADC reading unavailable", "stale":"Waiting for a new interval"}.get(t.battery_state, states.get(t.battery_state, "Waiting"))
+        if t.gpio15_latched:
+            detail = "Low battery: GPIO15 latch active"
         if t.battery_age_ms is not None:
             detail+=f"; age {t.battery_age_ms/1000:.1f} s"
         if t.battery_shutdown_pending:
             detail+="; shutdown in progress, awaiting output confirmation"
-        if t.battery_cutoff and not t.battery_shutdown_pending and not t.battery_persisted:
+        if (t.battery_cutoff or t.gpio15_latched) and not t.battery_shutdown_pending and not t.battery_persisted:
             detail+="; persistence write failed"
-        if t.battery_cutoff and not t.battery_shutdown_pending and t.power_good:
+        if (t.battery_cutoff or t.gpio15_latched) and not t.battery_shutdown_pending and t.power_good:
             detail+="; ENABLE OUTPUT ERROR"
         self.battery_status_value.setText(detail)
-        self.battery_reset_button.setEnabled(board_power_controls and t.battery_cutoff and
-            t.battery_mv is not None and t.battery_mv>=BATTERY_RESET_MV and
+        reset_mv = t.battery_interval_mv if t.battery_latch_enabled else t.battery_mv
+        self.battery_reset_button.setEnabled(((power_controls_ready and t.gpio15_latched) or
+                                              (board_power_controls and t.battery_cutoff)) and
+            reset_mv is not None and reset_mv>=BATTERY_RESET_MV and
             t.battery_age_ms is not None and t.battery_age_ms<=10000)
         telemetry = snapshot.telemetry
         if telemetry.sense_mv is None:
@@ -1080,7 +1139,7 @@ class MainWindow(QMainWindow):
             combo.setEnabled(packet_idle and supported is not None)
             button.setEnabled(combo.isEnabled())
         reported = snapshot.air_rate_kbps
-        ack = {1: "per packet", 3: "groups of 3"}.get(snapshot.ack_group, "unknown")
+        ack = {0: "adaptive ×1–24", 1: "per packet", 3: "groups of 3", 6: "groups of 6", 12: "groups of 12", 24: "groups of 24"}.get(snapshot.ack_group, "unknown")
         self.rate_readback.setText(f"Board: {reported} kbps · ACKs: {ack}" if connected and reported
                                    else "Board packet settings unavailable")
         self.apply_channel_button.setEnabled(controls_enabled)
@@ -1146,6 +1205,16 @@ class MainWindow(QMainWindow):
                                      and self._pending_test_mode is None)
         self.cw_stop_button.setText("Cancel Receive" if receiving else "Stop")
 
+        fields = [f"CH {self.channel_value.text()}", f"TX power {self.power_value.text()}"]
+        if snapshot.air_rate_kbps:
+            fields.append(f"{snapshot.air_rate_kbps} kbps")
+        if snapshot.ack_group is not None:
+            fields.append("ACK auto" if snapshot.ack_group == 0 else f"ACK ×{snapshot.ack_group}")
+        if display_mv is not None:
+            fields.append(f"{display_mv/1000:.2f} V")
+        if battery is not None:
+            fields.append(f"{battery}%")
+        self.header_settings.setText("   ·   ".join(fields) if connected else "Connect a board for radio and battery readings")
         self.statusBar().showMessage(
             f"{snapshot.connection_state.value} | radio {snapshot.confirmed_radio_state.value}"
             + (" | TEST MODE: no nRF24 TX" if snapshot.test_mode else "")
@@ -1178,6 +1247,11 @@ class MainWindow(QMainWindow):
     def _on_command_finished(self, _command: str, accepted: bool, message: str) -> None:
         if self._closing or message == "Connection closed before command completion":
             return  # Closing/cancelling a link already has a visible connection result.
+        if self._delete_waiting and _command.startswith("STORAGE"):
+            if not accepted:
+                self._clear_delete_queue(message)
+            elif _command == "STORAGE DELETE":
+                self._delete_acked = True
         if _command.startswith("STORAGE"):
             self.storage_operation.setText(message)
             if _command == "STORAGE AUTO LIST" and not accepted:
@@ -1251,6 +1325,14 @@ class MainWindow(QMainWindow):
         self._controller.send_text_message(self.live_text_edit.text())
 
     def _append_text_message(self, direction: str, text: str) -> None:
+        if direction == "morse_live":
+            self.morse_preview.setText(f"Receiving Morse   {text}")
+            self.morse_preview.setVisible(bool(text))
+            return
+        if direction == "morse_rx":
+            self.morse_preview.hide()
+            self.live_text_output.appendPlainText(f"MORSE RX   {text}")
+            return
         label = {"tx": "YOU", "rx": "PEER", "test_tx": "YOU (TEST)", "echo": "ESP ECHO"}.get(direction.lower(), direction)
         self.live_text_output.appendPlainText(f"{label:4}  {text}")
 

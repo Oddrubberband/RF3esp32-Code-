@@ -13,7 +13,7 @@ def harness(root):
     cpp = module.harness(root)
     cpp = cpp[:cpp.index("int main(int argc,char** argv){")]
     main = (root / "src/main.cpp").read_text(encoding="utf-8")
-    rx = main[main.index("    bool sendProtocolResponseLocked("):main.index("    void serviceBatteryOnce(")]
+    rx = main[main.index("    bool sendProtocolResponseLocked("):main.index("    static void txBatteryPollEntry(")]
     insertion = cpp.rfind("};", 0, cpp.index("class BytesSource"))
     cpp = cpp[:insertion] + rx + cpp[insertion:]
     cpp += r'''
@@ -34,8 +34,12 @@ void consecutiveNoAck(){
         ProtocolTransferReport report;
         prepareTransferReport(report,FileInfo{name,length},tx.manager_.status(),nextTransferId());
         std::atomic_bool stop{false};
+        tx.power_.requestCutoff();
+        tx.power_.applyCutoff(runtime_test_clock_ms);
+        assert(tx.power_.latched() && !tx.power_.powerGood());
         assert(sendDataFileNoAck(tx.manager_,buildFilePath(name).c_str(),&stop,&report,
-                                nullptr,nullptr,0,3,++attempt));
+                                &DemoConsoleApp::txBatteryPollEntry,&tx,0,3,++attempt));
+        assert(!stop && tx.hal_.enabled && !tx.manager_.sent_frames.empty());
         assert(length==0 || report.work>0);
         for(const auto& frame:tx.manager_.sent_frames){
             runtime_test_clock_ms+=frame[4]==static_cast<uint8_t>(ProtocolV2::PacketType::Start)?250:10;

@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <atomic>
 #include <mutex>
 #include <string_view>
 #include "battery_monitor.hpp"
@@ -23,6 +24,8 @@ struct Io {
     virtual bool output(int gpio, bool high) = 0;
     virtual bool beginAdc(int gpio) = 0;
     virtual Reading readAdc() = 0;
+    virtual bool loadCutoff(bool& latched) = 0;
+    virtual bool storeCutoff(bool latched) = 0;
 };
 
 struct VoltageReport {
@@ -36,15 +39,63 @@ public:
 
     bool initialize()
     {
-        enabled_ = io_.output(kPowerGoodGpio, true);
-        if (!enabled_) return false;
+        state_ = "sensor_error";
+        bool saved = false;
+        if (!io_.loadCutoff(saved)) {
+            (void)io_.output(kPowerGoodGpio, false);
+            return false;
+        }
+        cutoff_ = saved;
+        cached_.battery.persisted = saved;
+        if (!io_.output(kPowerGoodGpio, !saved)) return false;
+        enabled_ = !saved;
         adc_ready_ = io_.beginAdc(kSenseGpio);
-        if (!adc_ready_) state_ = "sensor_error";
+        if (!adc_ready_) {
+            (void)io_.output(kPowerGoodGpio, false);
+            enabled_ = false;
+            return false;
+        }
+        state_ = "startup";
         return true;
     }
     bool powerGood() const { return enabled_; }
-    bool radioAvailable() const { return enabled_; }
+    bool latched() const { return cutoff_; }
 
+    // Hardware and NVS transitions are serialized by the application radio lock.
+    void requestCutoff() { cutoff_ = true; }
+    void applyCutoff(uint64_t now)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto& b = cached_.battery;
+        if (!b.persisted && now >= next_store_) {
+            b.persisted = io_.storeCutoff(true);
+            next_store_ = now + 1000;
+        }
+        if (enabled_ && io_.output(kPowerGoodGpio, false)) enabled_ = false;
+    }
+    bool resetCutoff(uint64_t now)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!cutoff_ || !valid_for_reset_ || last_pack_uv_ < 21000000 ||
+            now < last_result_ || now - last_result_ > 10000 || enabled_) return false;
+        // Keep the persisted trip until the explicit recovery has actually
+        // driven the enable. Roll the output back on a failed NVS clear.
+        if (!io_.output(kPowerGoodGpio, true)) return false;
+        enabled_ = true;
+        if (!io_.storeCutoff(false)) {
+            cached_.battery.persisted = false; // Retry the trip write on service.
+            next_store_ = 0;
+            if (io_.output(kPowerGoodGpio, false)) enabled_ = false;
+            return false;
+        }
+        cached_.battery.persisted = false;
+        cutoff_ = false;
+        low_windows_ = 0;
+        state_ = "fresh";
+        return true;
+    }
+    bool confirmingLow() const { return low_windows_ != 0; }
+    bool tripDue() const { return low_windows_ >= 5 && !cutoff_; }
     // Called with the radio mutex held. tx_epoch also detects a complete TX
     // burst between polls. The radio can run normally between short ADC batches.
     void poll(uint64_t now, bool transmitting, uint32_t tx_epoch)
@@ -52,7 +103,11 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         if (!adc_ready_) return;
         if (transmitting || (active_ && tx_epoch != epoch_)) {
-            if (active_) finishAttempt(now);
+            if (active_) {
+                finishAttempt(now);
+                low_windows_ = 0;
+            }
+            valid_for_reset_ = false;
             state_ = "held";
             return;
         }
@@ -68,15 +123,18 @@ public:
         }
         const uint64_t slot = (now - start_) / kBatchPeriodMs;
         if (slot < batches_) return;
-        if (batches_ == kBatches) {
+        if (batches_ == kBatches && slot == kBatches) {
             publish();
+            valid_for_reset_ = true;
             last_result_ = start_ + kWindowMs;
             finishAttempt(last_result_);
-            state_ = "fresh";
+            state_ = low_windows_ ? "low_pending" : "fresh";
             return;
         }
         if (slot != batches_) { // Delayed worker: never catch up with a burst.
             finishAttempt(now);
+            low_windows_ = 0;
+            valid_for_reset_ = false;
             state_ = "held";
             return;
         }
@@ -84,6 +142,8 @@ public:
         if (value.raw < 0 || value.raw > 4095 || value.microvolts < 0 ||
             value.microvolts > 3300000 || value.saturated || value.noisy) {
             finishAttempt(now);
+            low_windows_ = 0;
+            valid_for_reset_ = false;
             state_ = "sensor_error";
             return;
         }
@@ -104,6 +164,8 @@ public:
             if (battery.age_ms > 2 * static_cast<int>(kWindowMs+kRestMs) &&
                 state_ == std::string_view("fresh")) battery.state = "stale";
         }
+        battery.cutoff = cutoff_;
+        if (cutoff_) battery.state = "cutoff";
         return result;
     }
 private:
@@ -113,7 +175,7 @@ private:
     void finishAttempt(uint64_t end)
     {
         active_ = false;
-        next_start_ = end + kRestMs;
+        next_start_ = end + (low_windows_ && !cutoff_ ? 0 : kRestMs);
     }
     void publish()
     {
@@ -122,6 +184,8 @@ private:
                          (mean_uv+500)/1000, calibrated_, false, false, mean_uv};
         auto& b = cached_.battery;
         const int64_t pack_uv = BatteryMonitor::packUvForSenseUv(mean_uv);
+        last_pack_uv_ = pack_uv;
+        low_windows_ = !cutoff_ && pack_uv < 20400000 ? low_windows_ + 1 : 0;
         b.interval_mv = static_cast<int>((pack_uv+500)/1000);
         history_[next_] = pack_uv;
         next_ = (next_+1) % history_.size();
@@ -130,13 +194,18 @@ private:
         int64_t total = 0;
         for (const auto uv : history_) total += uv;
         b.pack_mv = static_cast<int>((total + 2000) / 4000);
-        b.estimated_mv = std::max(0, b.pack_mv - 100);
+        b.estimated_mv = b.pack_mv;
         b.percent = BatteryMonitor::percentForCellMv((b.estimated_mv + 3)/6);
         b.remaining_mah = (b.percent * 3300 + 50)/100;
     }
     Io& io_;
     mutable std::mutex mutex_;
-    bool enabled_ = false, adc_ready_ = false, active_ = false, calibrated_ = true;
+    std::atomic_bool enabled_{false}, cutoff_{false};
+    unsigned low_windows_ = 0;
+    bool valid_for_reset_ = false;
+    uint64_t next_store_ = 0;
+    int64_t last_pack_uv_ = -1;
+    bool adc_ready_ = false, active_ = false, calibrated_ = true;
     uint32_t epoch_ = 0;
     uint64_t start_ = 0, next_start_ = 0, last_result_ = 0;
     unsigned batches_ = 0;

@@ -400,6 +400,7 @@ struct ProtocolTransferReport {
     int last_data_seq = -1;
     uint32_t retry_count = 0;
     uint32_t early = 0, timeout = 0, transport = 0, nack = 0;
+    unsigned window_peak = 0, window_last = 0, repair_frames = 0;
     uint32_t crc32 = 0;
     bool peer_complete = false;
     char file_name[HostStorageProtocol::kFilenameMaxBytes + 1]{};
@@ -1105,7 +1106,7 @@ bool sendDataFile(RadioManager& manager,
                   const std::atomic_bool* stop_requested = nullptr,
                   ProtocolTransferReport* report = nullptr,
                   TxBatteryCheck battery_check = nullptr, void* battery_context = nullptr,
-                  bool grouped = false)
+                  bool grouped = false, unsigned selective_mode = 1)
 {
     std::FILE* file = std::fopen(path, "rb");
     if (!file) {
@@ -1173,7 +1174,15 @@ bool sendDataFile(RadioManager& manager,
     updateTransferReport(report, manager, transfer_service, monotonicMilliseconds());
     const uint32_t transfer_id = started.transfer_id;
     ReliableTransferV2::SenderSession& sender = transfer_service.transportSender();
-    sender.enableGroupedAcks(grouped);
+    const bool selective = SelectiveAck::enabled(selective_mode);
+    SelectiveAck::Controller controller(selective_mode);
+    sender.enableGroupedAcks(grouped || selective);
+    if (selective) sender.setWindowLimit(controller.size());
+    uint32_t window_base = UINT32_MAX, missing = 0, initial_retries = 0;
+    uint64_t window_start = 0;
+    int64_t last_feedback_us = -1;
+    unsigned peak_window = 0, last_window = 0;
+    uint32_t repair_frames = 0;
 
     ESP_LOGI(TAG,
              "Protocol v2 TX start id=%08lX bytes=%lu packets=%lu crc32=%08lX",
@@ -1226,17 +1235,42 @@ bool sendDataFile(RadioManager& manager,
         bool listening = true;
         if (!listen_only) {
             const bool data = outbound_packet.type == ProtocolV2::PacketType::Data;
-            const unsigned frames = grouped && data ? sender.windowSize() : 1;
+            const unsigned frames = (selective || grouped) && data ? sender.windowSize() : 1;
+            const bool burst = selective && data;
+            if (burst && window_base != outbound_packet.sequence) {
+                window_base = outbound_packet.sequence;
+                missing = SelectiveAck::mask(frames);
+                window_start = send_time_ms;
+                initial_retries = sender.totalRetries();
+                last_window = frames;
+                peak_window = std::max(peak_window, frames);
+            }
+            // DATA uses sendPayload without automatic RX turnaround. Guard only
+            // the next burst head after draining a reply, including selective repairs.
+            if (burst && last_feedback_us >= 0) {
+                const int64_t remaining = 5000 - (esp_timer_get_time() - last_feedback_us);
+                if (remaining > 0) delayAtLeastMs(static_cast<uint32_t>((remaining + 999) / 1000));
+                last_feedback_us = -1;
+            }
             for (unsigned i = 0; i < frames; ++i) {
+                if (burst && !(missing & (1u << i))) continue;
                 ProtocolV2::Frame wire = i == 0 ? outbound : sender.groupFrame(i);
                 const bool last = i + 1 == frames;
-                if (grouped) wire[2] = last ? 'W' : 'w';
-                listening = last ? manager.sendPayloadAndListen(wire.data(), wire.size(), !early_retry)
+                if (selective) wire[2] = burst ? 'd' : SelectiveAck::control(selective_mode);
+                else if (grouped) wire[2] = last ? 'W' : 'w';
+                listening = (last && !burst) ? manager.sendPayloadAndListen(wire.data(), wire.size(), !early_retry)
                                  : manager.sendPayload(wire.data(), wire.size(), true);
                 if (data) last_data_seq = outbound_packet.sequence + i;
                 if (data && (listening || manager.lastFrameTransmitted())) sent_ids.add(outbound_packet.sequence + i);
                 if (!listening) break;
-                if (!last) delayAtLeastMs(2);
+                if (burst && initial_retries != sender.totalRetries()) ++repair_frames;
+                if (!last || burst) delayAtLeastMs(2);
+            }
+            if (burst && listening) {
+                const SelectiveAck::Receipt query{transfer_id, outbound_packet.sequence, static_cast<uint8_t>(frames), 0};
+                const auto poll = query.encode('Q');
+                missing = 0; // On a lost receipt ask again before replaying DATA.
+                listening = manager.sendPayloadAndListen(poll.data(), poll.size());
             }
             // The first DATA can still be acknowledged if its extra send failed.
             if (!listening && early_retry) listening = manager.enterRx(true);
@@ -1283,7 +1317,35 @@ bool sendDataFile(RadioManager& manager,
                     leave_wait = true;
                     break;
                 }
-                if (grouped) {
+                if (selective) last_feedback_us = esp_timer_get_time();
+                if (selective && incoming[2] == 'B') {
+                    SelectiveAck::Receipt receipt{};
+                    const unsigned count = sender.windowSize();
+                    if (outbound_packet.type != ProtocolV2::PacketType::Data ||
+                        !SelectiveAck::Receipt::decode(incoming.data(), incoming_length, 'B', receipt) ||
+                        receipt.id != transfer_id || receipt.base != window_base || receipt.count != count) continue;
+                    missing = SelectiveAck::mask(count) & ~receipt.bits;
+                    ProtocolV2::Packet feedback{};
+                    feedback.transfer_id = transfer_id;
+                    if (missing) {
+                        feedback.type = ProtocolV2::PacketType::Nack;
+                        feedback.expected_sequence = window_base;
+                        feedback.error = ProtocolV2::ErrorCode::UnexpectedSequence;
+                    } else {
+                        feedback.type = ProtocolV2::PacketType::Ack;
+                        feedback.sequence = static_cast<uint16_t>(window_base + count - 1);
+                        const unsigned bytes = std::min<uint32_t>(count * ProtocolV2::kDataPayloadCapacity,
+                            sender.totalSize() - window_base * ProtocolV2::kDataPayloadCapacity);
+                        controller.complete(count, bytes, now_ms - window_start, sender.totalRetries() - initial_retries);
+                        sender.setWindowLimit(controller.size());
+                    }
+                    if (!ProtocolV2::encode(feedback, incoming)) continue;
+                } else if (selective) {
+                    if (incoming_length != incoming.size() || incoming[2] != SelectiveAck::control(selective_mode) ||
+                        incoming[4] == static_cast<uint8_t>(ProtocolV2::PacketType::Ack) ||
+                        incoming[4] == static_cast<uint8_t>(ProtocolV2::PacketType::Nack)) continue;
+                    incoming[2] = ProtocolV2::kMagic2;
+                } else if (grouped) {
                     if (incoming_length != incoming.size() || incoming[2] != 'W') continue;
                     incoming[2] = ProtocolV2::kMagic2;
                 }
@@ -1332,6 +1394,9 @@ bool sendDataFile(RadioManager& manager,
     if (report) {
         auto result = copyTransferReport(*report);
         result.last_data_seq = last_data_seq;
+        result.window_peak = peak_window;
+        result.window_last = last_window;
+        result.repair_frames = repair_frames;
         result.direct_sent = sent_ids.count();
         result.direct_acked = ack_ids.count();
         publishTransferReport(*report, result);
@@ -2656,7 +2721,7 @@ private:
             "  STANDBY              Leave RX/CW/sleep and return to standby\n"
             "  SLEEP                Put the radio into sleep mode\n"
             "  WAKE                 Wake the radio back to standby\n"
-            "  ACKGROUP <1|3>       Set reliable DATA frames per ACK in Standby\n"
+            "  ACKGROUP <0|1|3|6|12|24>       Set reliable DATA frames per ACK in Standby\n"
             "  RATE <250|1000|2000>   Set packet air rate in kbps in Standby\n"
             "  POWER <0-3>          Set packet TX power level\n"
             "  POWERDOWN            Fully power down the radio\n"
@@ -3000,8 +3065,12 @@ private:
         }
     }
 
+    uint32_t morse_rx_session_ = 0;  // Protected by the radio mutex.
+
     void resetRxSession()
     {
+        ++morse_rx_session_;
+        window_cache_.clear();
         if (!receiver_.reset()) {
             ESP_LOGE(TAG, "RX session reset could not remove its partial file");
         }
@@ -3157,7 +3226,7 @@ private:
             manager_.status().state == RadioState::RxListening ? manager_.hasPendingRx() : false;
         const RadioStatus status = manager_.status();
         const int rate = power_.radioAvailable() && status.state == RadioState::Standby ? manager_.readAirRateKbps() : 0;
-        const unsigned ack_group = grouped_ack_ ? 3 : 1;
+        const unsigned ack_group = grouped_ack_ ? 3 : selective_mode_;
         const uint32_t carrier_events = carrier_event_count_;
         const uint32_t decoded_packets = decoded_rx_packet_count_;
         const uint32_t raw_packets = raw_rx_packet_count_;
@@ -3385,7 +3454,7 @@ private:
             const RadioStatus status = manager_.status();
             out.state_name = RadioManager::stateName(status.state);
             out.channel = status.channel;
-            out.ack_group = grouped_ack_ ? 3 : 1;
+            out.ack_group = grouped_ack_ ? 3 : selective_mode_;
             out.power_level = status.power_level;
             out.air_rate_kbps = power_.radioAvailable() && status.state == RadioState::Standby
                 ? manager_.readAirRateKbps() : out.air_rate_kbps;
@@ -3453,6 +3522,9 @@ private:
         out.tx.timeout = tx_report.timeout;
         out.tx.transport = tx_report.transport;
         out.tx.nack = tx_report.nack;
+        out.tx.window_peak = tx_report.window_peak;
+        out.tx.window_last = tx_report.window_last;
+        out.tx.repair_frames = tx_report.repair_frames;
         out.tx.crc32 = tx_report.crc32;
         out.tx.peer_complete = tx_report.peer_complete;
         out.tx.no_ack = tx_report.no_ack;
@@ -5018,7 +5090,12 @@ private:
             if (words[1] == "2000") kbps = 2000;
         }
         const bool set_group = command == "ACKGROUP";
-        const bool valid = set_group ? words.size() == 2 && (words[1] == "1" || words[1] == "3") : kbps != 0;
+        unsigned mode = 99;
+        if (set_group && words.size() == 2) {
+            for (unsigned candidate : {0u, 1u, 3u, 6u, 12u, 24u})
+                if (words[1] == std::to_string(candidate)) mode = candidate;
+        }
+        const bool valid = set_group ? mode != 99 : kbps != 0;
         if (!valid || (origin != CommandOrigin::Local && origin != CommandOrigin::Bluetooth)) {
             if (origin == CommandOrigin::Local) std::printf("ERR %s invalid_argument\n", command.c_str());
             return false;
@@ -5030,7 +5107,9 @@ private:
                     !hasActiveIncomingReceiveLocked() && power_.radioAvailable() &&
                     manager_.status().state == RadioState::Standby;
                 if (idle && set_group) {
-                    grouped_ack_ = words[1] == "3";
+                    grouped_ack_ = mode == 3;
+                    selective_mode_ = SelectiveAck::enabled(mode) ? mode : 1;
+                    window_cache_.clear();
                     accepted = true;
                 } else if (idle) {
                     accepted = manager_.setAirRateKbps(kbps);
@@ -5278,7 +5357,7 @@ private:
         queued = copyTransferReport(last_tx_report_);
         queued.no_ack = loop.no_ack;
         publishTransferReport(last_tx_report_, queued);
-        Delivery::Row tx_row("TX", loop.no_ack ? "noack" : grouped_ack_ ? "group3" : "ack", queued.transfer_id,
+        Delivery::Row tx_row("TX", loop.no_ack ? "noack" : SelectiveAck::enabled(selective_mode_) ? "bitmap" : grouped_ack_ ? "group3" : "ack", queued.transfer_id,
                              (queued.total_bytes + ProtocolV2::kDataPayloadCapacity - 1) / ProtocolV2::kDataPayloadCapacity);
         tx_row.sent = 0;
         emitDelivery(tx_row);
@@ -5291,7 +5370,7 @@ private:
             ok = loop.no_ack
                 ? sendDataFileNoAck(manager_, path.c_str(), &loop_stop_requested_, &last_tx_report_, check, this, loop.completed_iterations, 3, tx_row.instance)
                 : sendDataFile(manager_, transfer_service_, path.c_str(), &loop_stop_requested_,
-                               &last_tx_report_, check, this, grouped_ack_);
+                               &last_tx_report_, check, this, grouped_ack_, selective_mode_);
             status = manager_.status();
         } else {
             ProtocolTransferReport failed = copyTransferReport(last_tx_report_);
@@ -5496,7 +5575,9 @@ private:
             return false;
         }
         ProtocolV2::Frame wire = response;
-        if (grouped_ack_) wire[2] = 'W';
+        if (SelectiveAck::enabled(selective_mode_)) {
+            if (wire[2] != 'B') wire[2] = SelectiveAck::control(selective_mode_);
+        } else if (grouped_ack_) wire[2] = 'W';
         const bool sent = manager_.sendPayloadAndListen(wire.data(), wire.size());
         const bool resumed = manager_.enterRx();
         return sent && resumed;
@@ -5511,12 +5592,60 @@ private:
 #endif
     }
 
-    void processRxPayload(const uint8_t* payload, size_t len)
+    void processRxPayload(const uint8_t* payload, size_t len, bool buffered = false)
     {
         ProtocolV2::Frame adapted{}; ProtocolV2::Packet one_way{};
         bool parity=false;
         bool silent_group_data = false;
-        if (grouped_ack_ && !rx_no_ack_mode_) {
+        if (!rx_no_ack_mode_ && SelectiveAck::enabled(selective_mode_) && !buffered) {
+            if (len != adapted.size()) return;
+            if (payload[2] == 'd') {
+                std::copy_n(payload, len, adapted.data());
+                adapted[2] = ProtocolV2::kMagic2;
+                ProtocolV2::Packet packet{};
+                if (ProtocolV2::decode(adapted.data(), len, packet) != ProtocolV2::DecodeStatus::Ok ||
+                    packet.type != ProtocolV2::PacketType::Data || !receiver_.active() ||
+                    packet.transfer_id != receiver_.transferId() || packet.sequence < receiver_.expectedSequence() ||
+                    packet.payload_length != ProtocolV2::expectedPayloadLength(receiver_.totalSize(), receiver_.totalPackets(), packet.sequence)) return;
+                window_cache_.align(packet.transfer_id, receiver_.expectedSequence());
+                const unsigned offset = packet.sequence - window_cache_.base;
+                if (offset < SelectiveAck::kMax && !(window_cache_.bits & (1u << offset))) {
+                    window_cache_.frames[offset] = adapted;
+                    window_cache_.bits |= 1u << offset;
+                }
+                return;
+            }
+            if (payload[2] == 'Q') {
+                SelectiveAck::Receipt query{};
+                if (!SelectiveAck::Receipt::decode(payload, len, 'Q', query) || !receiver_.active() ||
+                    query.id != receiver_.transferId() || uint32_t(query.base) + query.count > receiver_.totalPackets()) return;
+                const uint32_t all = SelectiveAck::mask(query.count);
+                if (uint32_t(query.base) + query.count <= receiver_.expectedSequence()) {
+                    query.bits = all; // Previously committed; the peer lost the receipt.
+                } else {
+                    if (query.base != receiver_.expectedSequence()) return;
+                    window_cache_.align(query.id, query.base);
+                    query.bits = window_cache_.bits & all;
+                    if (query.bits == all) {
+                        for (unsigned i = 0; i < query.count; ++i) {
+                            processRxPayload(window_cache_.frames[i].data(), len, true);
+                            if (!receiver_.active() || receiver_.expectedSequence() != uint32_t(query.base)+i+1) return;
+                        }
+                        window_cache_.clear();
+                    }
+                }
+                (void)sendProtocolResponseLocked(query.encode('B'));
+                return;
+            }
+            if (payload[2] != SelectiveAck::control(selective_mode_) ||
+                payload[4] == static_cast<uint8_t>(ProtocolV2::PacketType::Data)) return;
+            std::copy_n(payload, len, adapted.data());
+            adapted[2] = ProtocolV2::kMagic2;
+            payload = adapted.data();
+            if (payload[4] == static_cast<uint8_t>(ProtocolV2::PacketType::Start)) window_cache_.clear();
+        } else if (buffered) {
+            silent_group_data = true;
+        } else if (grouped_ack_ && !rx_no_ack_mode_) {
             if (len != adapted.size() || (payload[2] != 'W' && payload[2] != 'w')) return;
             silent_group_data = payload[2] == 'w';
             std::copy_n(payload, len, adapted.data());
@@ -5567,7 +5696,7 @@ private:
 
         if (decoded_status == ProtocolV2::DecodeStatus::Ok &&
             (receiver_.transferId()==incoming.transfer_id || (rx_no_ack_mode_ && !receiver_.active()))) {
-            file_meter_.file(incoming, parity, rx_no_ack_mode_, event, now_ms, pending_delivery_, grouped_ack_);
+            file_meter_.file(incoming, parity, rx_no_ack_mode_, event, now_ms, pending_delivery_, grouped_ack_, SelectiveAck::enabled(selective_mode_));
         }
 
         if (decoded_status == ProtocolV2::DecodeStatus::Ok &&
@@ -5795,6 +5924,21 @@ private:
         giveRadio();
     }
 
+    void publishMorse(MorseReceiver::Event event, const MorseReceiver& decoder)
+    {
+        if (event == MorseReceiver::Event::None) return;
+        std::string line = "MORSE RESET";
+        if (event != MorseReceiver::Event::Interrupted) {
+            line = event == MorseReceiver::Event::Message ? "MORSE RX: " : "MORSE LIVE: ";
+            line += decoder.text();
+        }
+        std::printf("%s\n", line.c_str());
+        std::fflush(stdout);
+#if RF3_BLUETOOTH_CONTROL_ENABLED
+        sendBluetoothText(line + "\r\n");
+#endif
+    }
+
     void rxTask()
     {
         // This background task is intentionally conservative:
@@ -5804,9 +5948,12 @@ private:
         // - it saves accepted payload streams into SPIFFS as completed files
         std::array<uint8_t, AudioPacket::kPacketBytes> payload{};
         int64_t previous_poll_us = 0;
+        static MorseReceiver morse;
+        uint32_t sampled_session = 0;
 
         while (true) {
             std::string remote_command;
+            auto morse_event = MorseReceiver::Event::None;
             std::vector<std::string> received_texts;
             static std::vector<Delivery::Row> ready_delivery;
 
@@ -5814,6 +5961,7 @@ private:
                 if (receiveWorkerPaused()) {
                     previous_poll_us = 0;
                     giveRadio();
+                    publishMorse(morse.reset(), morse);
                     vTaskDelay(kRxPollPeriod);
                     continue;
                 }
@@ -5888,6 +6036,13 @@ private:
                         },
                         RxDrain::kDefaultMaxPacketsPerPoll);
 
+                    if (drain_result.processed || hasActiveIncomingReceiveLocked() ||
+                        sampled_session != morse_rx_session_ || snapshot.power_level < 0 || !power_.radioAvailable()) {
+                        morse_event = morse.reset();
+                    } else {
+                        morse_event = morse.sample(snapshot.carrier_detected, static_cast<uint32_t>(poll_us / 1000));
+                    }
+                    sampled_session = morse_rx_session_;
                     if (drain_result.guard_exhausted) {
                         ESP_LOGW(TAG,
                                  "RX drain guard hit after %u packets",
@@ -5896,6 +6051,7 @@ private:
                 } else {
                     previous_poll_us = 0;
                     last_carrier_detected_ = false;
+                    morse_event = morse.reset();
                 }
 
                 ProtocolV2::Frame timeout_response{};
@@ -5919,6 +6075,7 @@ private:
                 ready_delivery.swap(pending_delivery_);
                 giveRadio();
             }
+            publishMorse(morse_event, morse);
             for (const auto& row : ready_delivery) emitDelivery(row);
             ready_delivery.clear();
 
@@ -6386,6 +6543,8 @@ private:
     Delivery::Rx file_meter_, text_meter_;
     std::vector<Delivery::Row> pending_delivery_;
     bool rx_no_ack_requested_ = false;
+    unsigned selective_mode_ = 1;
+    SelectiveAck::Cache window_cache_;
     bool grouped_ack_ = false;  // Protected by radio_mutex_.
     bool rx_no_ack_mode_ = false;
     ReliableTransferV2::ReceiverSession receiver_;  // Verified Protocol v2 RX session.

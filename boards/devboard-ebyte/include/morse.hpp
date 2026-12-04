@@ -23,3 +23,27 @@ public:
     static std::string render(const std::string& text);
 
 };
+
+class MorseReceiver {
+public:
+    enum class Event { None, Letter, Message, Interrupted };
+    // Feed successive RPD readings while RX is continuous. Times are milliseconds.
+    Event sample(bool high, uint32_t now);
+    Event reset();
+    const char* text() const { return text_; }
+
+private:
+    bool initialized_ = false;
+    bool raw_ = false;
+    bool stable_ = false;
+    bool armed_ = false;
+    bool delivered_ = false;
+    bool word_gap_ = false;
+    uint32_t last_poll_ = 0;
+    uint32_t raw_since_ = 0;
+    uint32_t stable_since_ = 0;
+    char marks_[6]{};
+    unsigned mark_count_ = 0;
+    char text_[161]{};
+    unsigned length_ = 0;
+};

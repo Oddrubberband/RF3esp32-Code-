@@ -630,7 +630,7 @@ class SerialDeviceBackend(DeviceBackend):
         return False
 
     def set_packet_setting(self, command: str, value: int) -> None:
-        valid = {"RATE": (250, 1000, 2000), "ACKGROUP": (1, 3)}
+        valid = {"RATE": (250, 1000, 2000), "ACKGROUP": (0, 1, 3, 6, 12, 24)}
         current = self._snapshot.air_rate_kbps if command == "RATE" else self._snapshot.ack_group
         if (value not in valid.get(command, ()) or current is None or
                 self._snapshot.confirmed_radio_state != RadioState.STANDBY):
@@ -647,8 +647,9 @@ class SerialDeviceBackend(DeviceBackend):
         if not self._operation_allowed("BATTERY RESET"):
             return
         t=self._snapshot.telemetry
-        if (not self._snapshot.capabilities.supports_battery_percent or not t.battery_cutoff
-                or t.battery_mv is None or t.battery_mv<BATTERY_RESET_MV
+        reset_mv = t.battery_interval_mv if t.battery_latch_enabled else t.battery_mv
+        if (not self._snapshot.capabilities.supports_battery_percent or not (t.battery_cutoff or t.gpio15_latched)
+                or reset_mv is None or reset_mv<BATTERY_RESET_MV
                 or t.battery_age_ms is None or t.battery_age_ms>10000):
             self.command_finished.emit("BATTERY RESET",False,"A fresh quiet reading of at least 21 V is required")
             return
@@ -2387,8 +2388,10 @@ class SerialDeviceBackend(DeviceBackend):
             estimated_mv = None
         return board_power, dict(sense_mv=sense_mv, sense_raw=sense_raw,
             battery_estimated_mv=estimated_mv,
+            battery_latch_enabled=profile and _status_enabled(values.get("battery_latch_enabled")),
             battery_windows=optional_adc("battery_windows",4) if profile else None,
             battery_interval_mv=optional_adc("battery_interval_mv",35000) if profile else None,
+            gpio15_latched=optional_output("gpio15_latched") is True,
             battery_shutdown_pending=False,
             battery_percent=optional_adc("battery_percent",100) if profile else None,
             battery_mv=optional_adc("battery_mv",35000) if profile else None,
@@ -2404,7 +2407,7 @@ class SerialDeviceBackend(DeviceBackend):
 
     def _confirm_nrf_rail(self, fields):
         if (self._awaiting_battery_reset and fields["battery_state"]=="fresh"
-                and not fields["battery_cutoff"] and fields["power_good"] is True):
+                and not fields["battery_cutoff"] and not fields["gpio15_latched"] and fields["power_good"] is True):
             self._awaiting_battery_reset=False
             self._battery_reset_timer.stop()
             self._finish_pending(True,"Battery cutoff reset confirmed by STATUS","BATTERY")
@@ -2493,7 +2496,7 @@ class SerialDeviceBackend(DeviceBackend):
         group = values.get("ack_group")
         if state == RadioState.STANDBY and rate in (250, 1000, 2000):
             self._finish_pending(True, f"Radio readback {rate} kbps", f"RATE {rate}", confirmed=True)
-        if group in (1, 3):
+        if type(group) is int and group in (0, 1, 3, 6, 12, 24):
             self._finish_pending(True, f"ESP reports ACK group {group}", f"ACKGROUP {group}", confirmed=True)
         tx_state_text = str(values.get("tx_state") or "")
         loop_text = str(values.get("loop") or "")
@@ -2563,7 +2566,7 @@ class SerialDeviceBackend(DeviceBackend):
             rx_no_ack=_status_enabled(values.get("rx_no_ack", self._snapshot.rx_no_ack)),
             air_rate_kbps=rate if rate in (250, 1000, 2000) else (
                 None if state == RadioState.STANDBY else self._snapshot.air_rate_kbps),
-            ack_group=group if group in (1, 3) else None,
+            ack_group=group if type(group) is int and group in (0, 1, 3, 6, 12, 24) else None,
             channel=channel if type(channel) is int and 0 <= channel <= 125 else self._snapshot.channel,
             power_level=power_level,
             selected_file=values.get("selected", self._snapshot.selected_file),
@@ -3092,6 +3095,15 @@ class SerialDeviceBackend(DeviceBackend):
             else:
                 self._on_read_failed("Unscoped firmware error: " + line)
             return True
+        if line == "MORSE RESET":
+            self.text_message_received.emit("morse_live", "")
+            return True
+        for prefix, direction in (("MORSE LIVE: ", "morse_live"), ("MORSE RX: ", "morse_rx")):
+            if line.startswith(prefix):
+                text = line[len(prefix):]
+                if re.fullmatch(r"[A-Z0-9? ]{1,160}", text):
+                    self.text_message_received.emit(direction, text)
+                return True
         if line.startswith("TEXT RX: "):
             self.text_message_received.emit("rx", line[len("TEXT RX: "):])
             return True

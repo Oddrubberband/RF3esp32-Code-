@@ -41,12 +41,13 @@ def speed(value):
 class HistoryPlot(QWidget):
     def __init__(self):
         super().__init__()
-        self.setMinimumHeight(228)
+        self.setMinimumHeight(80)
+        self.setMaximumHeight(100)
         self.trace = None
         self.clock_origin = monotonic()
         self.frames = QTimer(self)
         self.frames.setTimerType(Qt.TimerType.PreciseTimer)
-        self.frames.setInterval(16)
+        self.frames.setInterval(100)
         self.frames.timeout.connect(self.update)
         self.setAccessibleName("RF payload rate and cumulative byte history")
 
@@ -75,66 +76,44 @@ class HistoryPlot(QWidget):
         trace = self.trace
         begin, end = self.time_bounds(monotonic())
         samples = list(trace.points) if trace else []
-        left, right = 50, self.width()-20
-        pane_height = (self.height()-49)/2
-        tick_step = 10
-        ticks = [n*tick_step for n in range(ceil(begin/tick_step), floor(end/tick_step)+1)]
-        for i, (title, color) in enumerate((("Payload rate  ·  KiB/s", "#f3a3b8"),
-                                           ("Reported payload  ·  KiB", "#f8f6f6"))):
-            y = 7 + i*pane_height
-            top, bottom = y+23, y+pane_height-8
+        # Two compact plots share a time window and keep their own units and scale.
+        half = self.width() / 2
+        for pane, (title, color) in enumerate((("Payload rate · KiB/s", "#f3a3b8"),
+                                               ("Received or sent payload · KiB", "#f8f6f6"))):
+            left = pane*half + 36
+            right = (pane+1)*half - 12
+            top, bottom = 22, self.height()-16
+            if right <= left or bottom <= top:
+                continue
             painter.setPen(QColor(color))
-            painter.drawText(QRectF(left, y, right-left, 20), Qt.AlignmentFlag.AlignLeft, title)
-            readings = [(s.t - self.clock_origin, (s.rate if i == 0 else s.count), s.t) for s in samples]
-            visible = [v/1024 for x, v, _ in readings if begin <= x <= end and v is not None]
-            ceiling = scale_top(max(visible, default=1))
-            for tick in ticks:
-                xx = left + (tick-begin)/(end-begin)*(right-left)
-                painter.setPen(QPen(QColor("#302d31"), 1))
-                painter.drawLine(QPointF(xx, top), QPointF(xx, bottom))
-            for j in range(3):
-                yy = top+(bottom-top)*j/2
-                painter.setPen(QPen(QColor("#464147"), 1))
-                painter.drawLine(QPointF(left, yy), QPointF(right, yy))
+            painter.drawText(QRectF(left, 0, right-left, 21), Qt.AlignmentFlag.AlignLeft, title)
+            readings = [(s.t-self.clock_origin, s.rate if pane == 0 else s.count) for s in samples]
+            ceiling = scale_top(max((v/1024 for x,v in readings if begin <= x <= end and v is not None), default=1))
+            for fraction in (0, .5, 1):
+                y = bottom-(bottom-top)*fraction
+                painter.setPen(QColor("#454045"))
+                painter.drawLine(QPointF(left,y), QPointF(right,y))
                 painter.setPen(QColor("#c6c0c5"))
-                painter.drawText(QRectF(0, yy-9, left-7, 18),
-                                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                                 f"{ceiling*(1-j/2):g}")
-            painter.save()
-            painter.setClipRect(QRectF(left-3, top-3, right-left+6, bottom-top+6))
+                painter.drawText(QRectF(pane*half,y-8,32,16), Qt.AlignmentFlag.AlignRight, f"{ceiling*fraction:g}")
+            painter.setPen(QColor("#c6c0c5"))
+            painter.drawText(QRectF(left,bottom,right-left,16), Qt.AlignmentFlag.AlignRight, f"Last {PLOT_SECONDS:g} s")
             path = QPainterPath()
-            dots = []
-            prev = None
-            for x, value, timestamp in readings:
-                if value is None or x > end:
-                    prev = None
+            previous = None
+            for x,value in readings:
+                if value is None or not begin <= x <= end:
+                    previous = None
                     continue
-                point = QPointF(left+(x-begin)/(end-begin)*(right-left),
-                                bottom-(value/1024)/ceiling*(bottom-top))
-                if prev is None or timestamp-prev > GAP_SECONDS:
+                point = QPointF(left+(x-begin)/(end-begin)*(right-left), bottom-value/1024/ceiling*(bottom-top))
+                if previous is None or x-previous > GAP_SECONDS:
                     path.moveTo(point)
                 else:
                     path.lineTo(point)
-                if x >= begin:
-                    dots.append(point)
-                prev = timestamp
+                painter.setPen(QPen(QColor(color), 2))
+                painter.drawPoint(point)
+                previous = x
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(QColor(color), 2))
             painter.drawPath(path)
-            painter.setBrush(QColor(color))
-            painter.setPen(Qt.PenStyle.NoPen)
-            for point in dots:
-                painter.drawEllipse(point, 2, 2)
-            painter.restore()
-            if i == 1:
-                painter.setPen(QColor("#c6c0c5"))
-                for tick in ticks:
-                    if tick < 0:
-                        continue
-                    xx = left + (tick-begin)/(end-begin)*(right-left)
-                    painter.drawText(QRectF(xx-20, bottom+2, 40, 18), Qt.AlignmentFlag.AlignCenter, f"{tick:g}")
-                painter.drawText(QRectF(left, bottom+18, right-left, 20), Qt.AlignmentFlag.AlignCenter,
-                                 "Seconds since opening RF3")
         painter.end()
 
 
@@ -144,7 +123,9 @@ def number(parent, column, title):
     box = QVBoxLayout(panel)
     box.setContentsMargins(12, 6, 12, 6)
     box.setSpacing(1)
-    box.addWidget(QLabel(title))
+    caption = QLabel(title)
+    caption.setWordWrap(True)
+    box.addWidget(caption)
     value = QLabel("—")
     value.setObjectName("statValue")
     box.addWidget(value)
@@ -161,6 +142,13 @@ class MetricsPage(QWidget):
         self._accepted_report = None
         self.cadence = StatusCadence()
         self.capture = ReportCapture()
+        self.latest_performance = {}
+        self.performance_by_row = self.capture.performance_by_row
+        self.footer = QFrame()
+        self.footer.setAccessibleName("Live RF metrics")
+        footer = QVBoxLayout(self.footer)
+        footer.setContentsMargins(14, 2, 14, 2)
+        footer.setSpacing(2)
         self.destroyed.connect(self.capture.close)
         self.online = False
         layout = QVBoxLayout(self)
@@ -186,6 +174,10 @@ class MetricsPage(QWidget):
             button.clicked.connect(lambda checked=False, d=direction: self.export_csv(d))
             row.addWidget(button)
             self.export_buttons[direction] = button
+        self.combined_button = QPushButton("Export TX + RX CSV")
+        self.combined_button.setEnabled(False)
+        self.combined_button.clicked.connect(lambda: self.export_csv("Both"))
+        row.addWidget(self.combined_button)
         layout.addLayout(row)
         metrics = QGridLayout()
         self.rate = number(metrics, 0, "Recent payload rate")
@@ -194,7 +186,7 @@ class MetricsPage(QWidget):
         self.eta = number(metrics, 3, "Payload ETA")
         self.rate.setToolTip("Byte growth per second over up to six seconds of PC arrival times. 1 KiB = 1024 bytes.")
         self.eta.setToolTip("Remaining file bytes divided by the Transfer average. Repair passes, verification and saving can continue after all payload bytes are reported.")
-        layout.addLayout(metrics)
+        footer.addLayout(metrics)
         delivery_row = QHBoxLayout()
         self.delivery_history = FieldComboBox()
         self.delivery_history.setAccessibleName("Transmission history")
@@ -217,7 +209,8 @@ class MetricsPage(QWidget):
         delivery_row.addWidget(self.summary_button)
         layout.addLayout(delivery_row)
         self.plot = HistoryPlot()
-        layout.addWidget(self.plot, 1)
+        footer.addWidget(self.plot, 1)
+        layout.addWidget(self.footer)  # Workbench docks this same instrument below the workspace.
         self.detail = QLabel()
         self.detail.setWordWrap(True)
         self.detail.setTextFormat(Qt.TextFormat.PlainText)
@@ -242,6 +235,7 @@ class MetricsPage(QWidget):
         self.timer = QTimer(self)
         self.timer.setInterval(250)
         self.timer.timeout.connect(self.refresh)
+        self.timer.start()
         self.refresh()
 
     def observe(self, direction, identity, phase, count, total):
@@ -260,9 +254,22 @@ class MetricsPage(QWidget):
             return
         self.capture.record(direction, accepted[1], details)
         self.export_buttons[direction].setEnabled(True)
+        self.combined_button.setEnabled(True)
+        trace = accepted[1]
+        point = trace.points[-1]
+        perf = (point.t - trace.average_start, trace.average_rate(point.t), details.get("terminal_error"))
+        self.latest_performance[direction,identity] = perf
+        key = self.capture.delivery.latest.get(direction)
+        if key and self.capture.delivery.local[key].id == identity:
+            self.performance_by_row[key] = perf
+        self.refresh_delivery()
 
     def delivery_update(self, row):
         book = self.capture.delivery
+        self.combined_button.setEnabled(True)
+        perf = self.latest_performance.get((row.direction,row.id))
+        if perf:
+            self.performance_by_row[row.key] = perf
         new = row.key not in book.local
         book.observe(row)
         if new:
@@ -279,11 +286,22 @@ class MetricsPage(QWidget):
         restore = not self.capture.delivery.local
         try:
             n = self.capture.delivery.import_csv(path)
+            if restore:
+                with open(path, encoding="utf-8-sig", newline="") as stream:
+                    for sample in csv.DictReader(stream):
+                        if sample.get("elapsed_s") and sample.get("direction") in ("TX","RX"):
+                            perf = (float(sample["elapsed_s"]), float(sample["average_Bps"]) if sample.get("average_Bps") else None,
+                                    sample.get("terminal_error"))
+                            self.latest_performance[sample["direction"],sample["transfer_id"]] = perf
         except (ValueError, KeyError, OSError, csv.Error) as exc:
             QMessageBox.warning(self, "Import failed", str(exc))
             return
         if restore:
+            self.combined_button.setEnabled(True)
             for row in self.capture.delivery.local.values():
+                perf = self.latest_performance.get((row.direction,row.id))
+                if perf:
+                    self.performance_by_row[row.key] = perf
                 self.delivery_history.addItem(f"{row.board} {row.direction} · {row.mode} · {row.id}", "|".join(row.key))
                 self.export_buttons[row.direction].setEnabled(True)
             self.last_delivery = max(self.capture.delivery.local.values(), key=lambda row: row.time).direction
@@ -311,6 +329,16 @@ class MetricsPage(QWidget):
             parts.append("Delivery rate unknown")
         if row["first_pass_missing"] is not None:
             parts.append(f'{row["first_pass_missing"]} missing on first pass; {row["recovered_later"]} received later')
+        if row["local_retries"] is not None:
+            parts.append(f'{row["local_retries"]} retries')
+        perf = self.performance_by_row.get(key)
+        if perf:
+            elapsed, rate, error = perf
+            parts.append(f"{elapsed:.1f} s observed")
+            if rate is not None:
+                parts.append(f"{speed(rate)} average")
+            if error and str(error).lower() != "none":
+                parts.append(f"Error: {error}")
         parts.append(row["result"])
         if row["crc_result"] == "passed": parts.append("CRC passed")
         if row["receiver_result"] and row["receiver_result"] != row["result"]:
@@ -319,7 +347,7 @@ class MetricsPage(QWidget):
 
     def export_csv(self, direction):
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        name = direction or "Transmission-Summary"
+        name = "TX-RX" if direction == "Both" else direction or "Transmission-Summary"
         path, _ = QFileDialog.getSaveFileName(self, f"Export {name} reports",
                                               f"RF3-{name}-{stamp}.csv", "CSV files (*.csv)")
         if path:
@@ -351,7 +379,6 @@ class MetricsPage(QWidget):
         self.refresh()
 
     def hideEvent(self, event):
-        self.timer.stop()
         super().hideEvent(event)
 
     def refresh(self, *_):

@@ -62,7 +62,7 @@ class GuiPresentationRepairs(unittest.TestCase):
         self.assertIsNone(self.controller.selected_file)
 
     def test_deselected_storage_row_cannot_be_acted_on_or_restored(self):
-        self.select_page("Board files")
+        self.select_page("File transfer")
         listing = StorageListing((StoredFile("old.bin", 3),), 3, 1000, True)
         self.backend.storage_changed.emit(listing)
         table = self.window.storage_table

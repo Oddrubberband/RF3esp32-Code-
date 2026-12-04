@@ -1,3 +1,21 @@
+# RF3 R41 Morse receive
+
+[Build the receiver and display incoming keyed Morse](R41_START.md).
+
+# RF3 R39
+
+[Build both boards and run the adaptive ACK comparison](R39_START.md).
+
+# RF3 R36 GPIO15-only low-battery latch
+
+On the custom ESP PCB, five consecutive valid one-second pack readings below 20.400 V latch GPIO15 LOW. The firmware stores the trip across resets and continues normal ESP, radio, FEM, USB, Bluetooth and file-transfer operation while the hardware has power. BATTERY RESET restores GPIO15 after a fresh valid reading at or above 21.000 V. At startup a saved trip applies to GPIO15, and the ESP boots normally.
+
+The R35 calibration and averaging are retained. Sensing takes place during naturally available quiet windows, including between file frames. Sustained transmission can defer a voltage decision. Sampling never stops a continuous carrier or forces a radio mode change to obtain a reading.
+
+Check DIAG for RF3-R36-CUSTOM. STATUS reports gpio15_latched (stored/output latch state), power_good (commanded GPIO15 level), and battery_persisted (successful trip persistence). The legacy whole-radio battery_cutoff flag stays false so older clients can keep using RF operations. Field R36 displays the GPIO15 latch and supports its manual reset.
+
+Run Build_Custom.cmd and, after a successful build, Flash_Custom_PCB.cmd on the custom board's USB programming port. The EBYTE peer can keep R30. If the external wiring cuts the ESP supply when GPIO15 goes low, continued operation requires another power source.
+
 # RF3 R30 firmware and desktop
 
 Use [R30 bench instructions](R30_BENCH.md) to build both board profiles, select packet settings, run the optional SPI comparison and restore R28.

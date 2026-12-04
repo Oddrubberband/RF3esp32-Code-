@@ -13,7 +13,7 @@
 // The same complete status contract is serialized for USB and Classic SPP.
 // No live hardware or task primitives are used by this wire-format helper.
 namespace HostStatusProtocol {
-constexpr size_t kMaxResponseBytes = 2558;  // CRLF occupies the other two bytes.
+constexpr size_t kMaxResponseBytes = 2670;  // CRLF occupies the other two bytes.
 struct Transfer {
     const char* state_name = "Idle";
     const char* error_name = "none";
@@ -25,6 +25,7 @@ struct Transfer {
     uint32_t packets = 0;
     int last_data_seq = -1;
     uint32_t retries = 0;
+    unsigned window_peak = 0, window_last = 0, repair_frames = 0;
     uint32_t early = 0, timeout = 0, transport = 0, nack = 0;
     uint32_t work = 0;
     uint32_t attempt = 0;
@@ -172,6 +173,11 @@ inline std::string json(const Snapshot& s)
     number("tx_retry_timeout", s.tx.timeout);
     number("tx_retry_transport", s.tx.transport);
     number("tx_retry_nack", s.tx.nack);
+    if (s.tx.window_peak) {
+        number("tx_window_peak", s.tx.window_peak);
+        number("tx_window_last", s.tx.window_last);
+        number("tx_repair_frames", s.tx.repair_frames);
+    }
     boolean("peer_complete", s.tx.peer_complete);
     boolean("tx_no_ack", s.tx.no_ack);
     if (s.tx.no_ack) number("tx_work", s.tx.work);
@@ -198,6 +204,7 @@ inline std::string json(const Snapshot& s)
         boolean("power_good", s.power_good);
         if (s.nrf_rail.has_value()) boolean("nrf_rail", *s.nrf_rail);
         text("battery_profile","soikon_6s_3300");
+        boolean("battery_latch_enabled", true);
         number("battery_interval_mv",s.battery.interval_mv);
         number("battery_windows",s.battery.windows);
         number("battery_mv",s.battery.pack_mv);
@@ -206,7 +213,9 @@ inline std::string json(const Snapshot& s)
         number("battery_remaining_mah",s.battery.remaining_mah);
         number("battery_age_ms",s.battery.age_ms);
         text("battery_state",s.battery.state);
-        boolean("battery_cutoff",s.battery.cutoff);
+        // Legacy desktops interpret battery_cutoff as a radio shutdown.
+        boolean("battery_cutoff", false);
+        boolean("gpio15_latched", s.battery.cutoff);
         boolean("battery_persisted",s.battery.persisted);
     }
     out.push_back('}');

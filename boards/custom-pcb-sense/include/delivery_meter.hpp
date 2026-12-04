@@ -74,13 +74,13 @@ public:
         if (complete) { row_.result="Reassembled"; row_.closed=true; publish(out); }
     }
     void file(const ProtocolV2::Packet& p,bool parity,bool noack,ReliableTransferV2::ReceiverEvent event,
-              uint64_t now,std::vector<Row>& out,bool grouped=false) {
+              uint64_t now,std::vector<Row>& out,bool grouped=false,bool bitmap=false) {
         using T=ProtocolV2::PacketType;
         using E=ReliableTransferV2::ReceiverEvent;
         if (p.type!=T::Start && p.type!=T::Data && p.type!=T::End && p.type!=T::Cancel) return;
         if (p.type!=T::Start && row_.id!=p.transfer_id && row_.id && !row_.closed) return;
         const int plan=(p.type==T::Start || p.type==T::End) ? int(p.total_packets) : -1;
-        start(p.transfer_id,plan,noack?"noack":grouped?"group3":"ack",now,out);
+        start(p.transfer_id,plan,noack?"noack":bitmap?"bitmap":grouped?"group3":"ack",now,out);
         last_input_=now;
         if (final_boundary_) return;
         if (p.type==T::Data && !parity) {

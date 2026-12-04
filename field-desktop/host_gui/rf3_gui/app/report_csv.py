@@ -1,5 +1,6 @@
 """Keep complete directional report histories independently of the scrolling plot."""
 import csv
+import heapq
 import os
 import shutil
 import tempfile
@@ -21,6 +22,7 @@ class ReportCapture:
     def __init__(self):
         self.streams = {}
         self.delivery = DeliveryBook()
+        self.performance_by_row = {}
 
     def record(self, direction, trace, details):
         sample = trace.points[-1]
@@ -40,25 +42,38 @@ class ReportCapture:
 
     def save(self, direction, path):
         stream = self.streams.get(direction)
-        end = stream.tell() if stream else None
+        streams = tuple(self.streams.values()) if direction == "Both" else ((stream,) if stream else ())
+        positions = [item.tell() for item in streams]
         path = Path(path)
         temporary = None
         try:
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="",
                                              dir=path.parent, delete=False) as output:
                 temporary = Path(output.name)
-                columns = COLUMNS if direction else SUMMARY_COLUMNS
+                columns = COLUMNS if direction else (*SUMMARY_COLUMNS, "elapsed_s", "average_Bps", "terminal_error")
                 writer = csv.DictWriter(output, columns)
-                if stream:
+                if direction == "Both":
+                    writer.writeheader()
+                    for item in streams:
+                        item.seek(0)
+                    writer.writerows(heapq.merge(*(csv.DictReader(item) for item in streams),
+                                                 key=lambda row: row["timestamp_utc"]))
+                elif stream:
                     stream.seek(0)
                     shutil.copyfileobj(stream, output)
                 else:
                     writer.writeheader()
-                writer.writerows(self.delivery.export_rows(direction))
+                for row in self.delivery.export_rows(None if direction == "Both" else direction):
+                    key = tuple(row[k] for k in ("board","direction","mode","transfer_id","observation_id"))
+                    if key in self.performance_by_row:
+                        elapsed, rate, error = self.performance_by_row[key]
+                        row.update(elapsed_s=round(elapsed,3), average_Bps=round(rate,3) if rate is not None else None,
+                                   terminal_error=error)
+                    writer.writerow(row)
             os.replace(temporary, path)
         finally:
-            if stream:
-                stream.seek(end)
+            for item, position in zip(streams, positions):
+                item.seek(position)
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
 

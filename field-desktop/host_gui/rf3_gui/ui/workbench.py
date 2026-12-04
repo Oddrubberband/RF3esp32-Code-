@@ -4,12 +4,12 @@ from PySide6.QtGui import QColor, QIcon, QPalette
 from rf3_gui.ui.field_art import FieldHeader, wizard_icon, nav_icon
 from rf3_gui.ui.metrics_page import MetricsPage
 from PySide6.QtWidgets import (
-    QAbstractItemView, QBoxLayout, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+    QAbstractItemView, QBoxLayout, QDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
     QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-PAGE_NAMES = ("File transfer", "Live metrics", "Board files", "Text and CW", "Radio settings",
-              "Connection", "Device status", "Diagnostics")
+PAGE_NAMES = ("File transfer", "Live metrics", "Text and CW", "Radio settings",
+              "Connection", "Diagnostics")
 
 
 def apply_dark_theme(app):
@@ -49,6 +49,7 @@ QListWidget#navigation::item:hover { background: #33252a; }
 QListWidget#navigation::item:selected { background: #690f29; color: #ffffff; font-weight: 700; }
 QListWidget#navigation:focus::item:selected { border-color: #f2bdcb; }
 QFrame#top { background: #101012; }
+QLabel#metric { font-size: 12pt; font-weight: 700; }
 QLabel#station { color: #f5f3f4; font-weight: 650; }
 QLabel#metricTitle { color: #c5bfc2; font-size: 9pt; }
 QLabel[visualTone] { background: #2c292c; color: #d9d5d7; border-radius: 4px; padding: 3px 8px; font-weight: 650; }
@@ -148,8 +149,11 @@ class TransferPanels(QWidget):
 def header_metric(layout, title):
     column = QVBoxLayout()
     column.setSpacing(2)
-    column.addWidget(label(title, "metricTitle"))
+    heading = label(title, "metricTitle")
+    heading.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    column.addWidget(heading)
     value = label("", "metric")
+    value.setAlignment(Qt.AlignmentFlag.AlignCenter)
     column.addWidget(value)
     layout.addLayout(column)
     return value
@@ -200,7 +204,7 @@ def build(window):
     window.transmit_button.setObjectName("primary")
     window.connect_button.setObjectName("primary")
     window.stop_button.setObjectName("stop")
-    window.stop_button.setMinimumWidth(112)
+    window.stop_button.setMinimumSize(112, 43)
     window.storage_table.setMinimumHeight(125)
     window.log_output.setMinimumHeight(150)
 
@@ -254,7 +258,10 @@ def build(window):
     main.setSpacing(0)
     top = QFrame()
     top.setObjectName("top")
-    bar = QHBoxLayout(top)
+    top_rows = QVBoxLayout(top)
+    top_rows.setContentsMargins(6, 0, 6, 2)
+    bar = QHBoxLayout()
+    top_rows.addLayout(bar)
     bar.setContentsMargins(22, 10, 22, 10)
     bar.setSpacing(14)
     window.station = label("No board connected", "station")
@@ -263,7 +270,17 @@ def build(window):
     bar.addWidget(window.station, 1)
     window.host_state = header_metric(bar, "PC link")
     window.link_state = header_metric(bar, "Last radio report")
+    bar.addStretch(1)
+    bar.addWidget(window.rx_button)
     bar.addWidget(window.stop_button)
+    readbacks = QHBoxLayout()
+    window.header_settings = label("", "station")
+    window.header_settings.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    window.header_settings.setWordWrap(True)
+    readbacks.addWidget(window.header_settings, 1)
+    window.quick_settings = QPushButton("Radio settings…")
+    readbacks.addWidget(window.quick_settings)
+    top_rows.addLayout(readbacks)
     main.addWidget(top)
     banner = QHBoxLayout()
     banner.setContentsMargins(22, 0, 22, 12)
@@ -272,15 +289,33 @@ def build(window):
     main.addLayout(banner)
     window.pages = QStackedWidget()
     transfer_panels = TransferPanels(outgoing, incoming)
-    transfer_page = page(options, transfer_panels)
+    transfer_page = page(options, transfer_panels, label("Board files", "station"), storage)
     transfer_page.viewport().installEventFilter(transfer_panels)
     window.metrics = MetricsPage(window._controller)
+    radio_page = page(controls)
+    def show_radio_settings():
+        # Reuse the live controls so edits and readbacks have one owner.
+        dialog = QDialog(window)
+        dialog.setWindowTitle("Radio settings")
+        dialog.resize(580, 450)
+        box = QVBoxLayout(dialog)
+        box.addWidget(page(controls))
+        window.quick_settings.setEnabled(False)
+        def close_settings(*_):
+            radio_page.widget().layout().insertWidget(0, controls)
+            controls.show()
+            window.quick_settings.setEnabled(True)
+            dialog.deleteLater()
+        dialog.finished.connect(close_settings)
+        dialog.show()
+    window.quick_settings.clicked.connect(show_radio_settings)
     for panel in (
-        transfer_page, page(window.metrics, expanding=True), page(storage, expanding=True), page(messages, expanding=True),
-        page(controls), page(connection), page(telemetry), page(diagnostics, expanding=True),
+        transfer_page, page(window.metrics, expanding=True), page(messages, expanding=True),
+        radio_page, page(connection), page(telemetry, diagnostics, expanding=True),
     ):
         window.pages.addWidget(panel)
     main.addWidget(window.pages, 1)
+    main.addWidget(window.metrics.footer)
     horizontal.addLayout(main, 1)
 
     def select(index):

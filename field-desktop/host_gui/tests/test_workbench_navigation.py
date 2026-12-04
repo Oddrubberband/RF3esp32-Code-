@@ -35,6 +35,25 @@ class WorkbenchNavigation(unittest.TestCase):
         self.window.navigation.setCurrentRow(PAGE_NAMES.index(name))
         self.app.processEvents()
 
+    def test_morse_receiver_preview_and_transcript(self):
+        from types import SimpleNamespace
+        from rf3_gui.device.serial_device import SerialDeviceBackend
+        board = SerialDeviceBackend()
+        board._serial = SimpleNamespace(close=lambda: None)
+        board._handshake_ok = board._identity_ok = True
+        self.addCleanup(board.disconnect_from_device)
+        board.text_message_received.connect(self.controller.text_message_received)
+        self.visit("Text and CW")
+        board._handle_line("rf24> MORSE LIVE: SO")
+        self.assertTrue(self.window.morse_preview.isVisible())
+        self.assertIn("SO", self.window.morse_preview.text())
+        board._handle_line("MORSE RESET")
+        self.assertFalse(self.window.morse_preview.isVisible())
+        board._handle_line("MORSE LIVE: SOS")
+        board._handle_line("MORSE RX: SOS")
+        self.assertFalse(self.window.morse_preview.isVisible())
+        self.assertEqual(self.window.live_text_output.toPlainText().count("MORSE RX   SOS"), 1)
+
     def test_every_destination_and_global_stop_reachable_by_keyboard(self):
         self.assertEqual(self.window.page_title.text(), "Connection")
         self.window.navigation.setFocus()
@@ -44,6 +63,42 @@ class WorkbenchNavigation(unittest.TestCase):
             self.assertTrue(self.window.stop_button.isVisible())
             self.assertFalse(self.window.stop_button.isEnabled())
             QTest.keyClick(self.window.navigation, Qt.Key.Key_Down)
+
+    def test_header_footer_and_reusable_settings(self):
+        from PySide6.QtWidgets import QDialog
+        for name in PAGE_NAMES:
+            self.visit(name)
+            self.assertTrue(self.window.metrics.plot.isVisible())
+            self.assertTrue(self.window.rx_button.isVisible())
+        self.window.quick_settings.click()
+        dialog = self.window.findChild(QDialog)
+        self.assertTrue(dialog.isVisible())
+        self.assertTrue(dialog.isAncestorOf(self.window.group_combo))
+        dialog.close()
+        self.visit("Radio settings")
+        self.assertTrue(self.window.group_combo.isVisible())
+
+    def test_select_all_delete_uses_one_confirmation_and_refreshed_board_listing(self):
+        from PySide6.QtWidgets import QMessageBox
+        self.controller.discover_devices()
+        QTest.qWait(540)
+        self.window.connect_button.click()
+        QTest.qWait(600)
+        self.backend._stored_files.update({"first.bin": b"a", "second.bin": b"bb"})
+        self.backend.refresh_storage()
+        self.visit("File transfer")
+        self.window.storage_all_button.click()
+        self.assertTrue(self.window.storage_delete_button.isEnabled())
+        self.assertFalse(self.window.storage_transmit_button.isEnabled())
+        with patch("rf3_gui.ui.main_window.QMessageBox.question", return_value=QMessageBox.StandardButton.No):
+            self.window.storage_delete_button.click()
+        self.assertIn("first.bin", self.backend._stored_files)
+        with patch("rf3_gui.ui.main_window.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes) as confirm:
+            self.window.storage_delete_button.click()
+            QTest.qWait(150)
+            self.assertEqual(confirm.call_count, 1)
+        self.assertFalse(self.backend._stored_files)
+        self.assertEqual(self.window.storage_table.rowCount(), 0)
 
     def test_file_panels_reflow_without_recreating_controls(self):
         self.visit("File transfer")
@@ -100,7 +155,7 @@ class WorkbenchNavigation(unittest.TestCase):
         self.assertEqual(self.window.link_state.text(), "Unavailable")
 
     def test_capacity_shows_only_valid_counts_from_this_connection(self):
-        self.visit("Board files")
+        self.visit("File transfer")
         base = self.controller.snapshot
         connected = replace(base, connection_state=ConnectionState.CONNECTED)
         self.backend.status_changed.emit(connected)

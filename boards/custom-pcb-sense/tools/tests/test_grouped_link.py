@@ -9,6 +9,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--compiler", default=r"C:\msys64\ucrt64\bin\g++.exe")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--selective", action="store_true", help="Exercise R39 bitmap ACK and adaptive fault cases")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     out = args.output.resolve()
@@ -24,7 +25,7 @@ public:
     source = source.replace("bool receivePayload(uint8_t*,size_t,size_t&){return false;}", """bool receivePayload(uint8_t* p,size_t capacity,size_t& n){
         if(inbox.empty() || capacity < 32)return false;
         auto frame=inbox.front();inbox.pop_front();n=32;std::copy(frame.begin(),frame.end(),p);return true;}""")
-    source += (Path(__file__).with_name("grouped_link_cases.cpp")).read_text()
+    source += (Path(__file__).with_name("selective_link_cases.cpp" if args.selective else "grouped_link_cases.cpp")).read_text()
     src = out / "grouped_link.cpp"
     src.write_text(source)
     legacy = (root / "test/fixtures/legacy_v2/include/protocol_v2.hpp").read_text()

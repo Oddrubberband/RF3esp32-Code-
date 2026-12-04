@@ -106,9 +106,11 @@ class Telemetry:
     battery_estimated_mv: int | None = None
     battery_remaining_mah: int | None = None
     battery_age_ms: int | None = None
+    battery_latch_enabled: bool = False
     battery_windows: int | None = None
     battery_interval_mv: int | None = None
     battery_state: str = ""
+    gpio15_latched: bool = False
     battery_cutoff: bool = False
     battery_shutdown_pending: bool = False
     battery_persisted: bool = False

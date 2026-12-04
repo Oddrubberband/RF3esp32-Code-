@@ -11,7 +11,7 @@ import zipfile
 from PyInstaller.archive.readers import CArchiveReader
 
 ROOT = Path(__file__).resolve().parent
-PRODUCT = "RF3-Field-R31-Windows-x64.zip"
+PRODUCT = "RF3-Field-R42-Windows-x64.zip"
 
 
 def check_exe(folder):
@@ -32,7 +32,7 @@ def check_exe(folder):
                 for _ in range(60):
                     if proc.poll() is not None:
                         raise RuntimeError(f"{backend} startup failed: {proc.returncode}")
-                    if any("GUI build=RF3-FIELD-R31" in f.read_text(errors="replace")
+                    if any("GUI build=RF3-FIELD-R42" in f.read_text(errors="replace")
                            for f in Path(logs).glob("connection-*.log")):
                         break
                     time.sleep(.5)

@@ -10,8 +10,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parent
 TARGETS = (
-    ("custom-pcb-sense","rf3_custom_sense","RF3-R30-CUSTOM"),
-    ("devboard-ebyte","rf3_usb_ebyte","RF3-R30-EBYTE"),
+    ("custom-pcb-sense","rf3_custom_sense","RF3-R41-CUSTOM"),
+    ("devboard-ebyte","rf3_usb_ebyte","RF3-R41-EBYTE"),
 )
 def main():
     parser = argparse.ArgumentParser()

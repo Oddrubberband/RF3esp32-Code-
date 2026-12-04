@@ -292,6 +292,21 @@ class DevboardPowerTests(unittest.TestCase):
         from PySide6.QtWidgets import QMessageBox
         self.assertFalse(window.findChildren(QMessageBox))
 
+    def test_gpio15_only_recovery_uses_fresh_interval(self):
+        self.gauge(gpio15_latched=True, battery_cutoff=False, power_good=False,
+                   battery_latch_enabled=True, battery_interval_mv=21000, battery_age_ms=500)
+        self.backend.reset_battery_cutoff()
+        self.assertEqual(self.backend._write_queue.get_nowait(), "BATTERY RESET")
+
+    def test_gpio15_only_latch_allows_rx(self):
+        window=self.window()
+        self.gauge(state="Standby",test_mode=False,battery_mv=20200,battery_latch_enabled=True,
+                   gpio15_latched=True,battery_cutoff=False,power_good=False,battery_persisted=True)
+        self.assertIn("GPIO15 latch active",window.battery_status_value.text())
+        self.assertTrue(window.rx_button.isEnabled())
+        self.backend.enter_rx()
+        self.assertEqual(self.backend._write_queue.get_nowait(),"RX")
+
     def test_low_sensed_voltage_alone_does_not_block_rx(self):
         window=self.window()
         self.gauge(state="Standby",test_mode=False,battery_mv=20399,battery_estimated_mv=23000)

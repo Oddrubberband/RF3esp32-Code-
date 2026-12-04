@@ -37,7 +37,7 @@ Write-Host "Verified images: $imageDirectory"
 if ($manifest.Build) { Write-Host "Expected HELLO build: $($manifest.Build)" }
 if ($Board -eq 'custom') { Write-Host 'Custom PCB: 16 MB; CE17 / CSN27 / IRQ16.' }
 else { Write-Host 'Devboard: 4 MB; CE27 / CSN5 / IRQ26.' }
-Write-Host 'Battery-equipped custom PCB: GPIO34 sense, GPIO15 held enabled; voltage monitoring only. Keep the independent FEM supply OFF through flash, reset and startup.'
+Write-Host 'Battery-equipped custom PCB: GPIO34 sense, GPIO15 active-high enable with persistent low-voltage latch. Keep the independent FEM supply OFF through flash, reset and startup.'
 Write-Host 'Disconnect this board in its GUI and close its serial monitor.'
 Write-Host 'Hold BOOT. Tap EN at Connecting; release BOOT when Writing starts.'
 $null = Read-Host 'Press Enter to start the manual upload'

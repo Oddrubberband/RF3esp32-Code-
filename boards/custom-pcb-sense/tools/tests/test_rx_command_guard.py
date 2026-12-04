@@ -71,7 +71,7 @@ struct TestSink {
     old='    bool ensureStandbyLocked(){assert(radio_held);if(manager_.value.state==RadioState::Fault)return false;manager_.value.state=RadioState::Standby;return true;}\n'
     cpp=cpp.replace(old,'')
     methods=main[main.index('    bool commandFem('):main.index('    bool commandPower(')]
-    methods+=main[main.index('    void serviceBatteryOnce('):main.index('    void rxTask()')]
+    methods+=main[main.index('    static void txBatteryPollEntry('):main.index('    void rxTask()')]
     methods+=main[main.index('    void discardIncomingFileTransfer('):main.index('    bool isLoopActive()')]
     methods+=main[main.index('    bool ensureStandbyLocked()'):main.index('    bool isRemoteCommandAllowed(')]
     methods+=main[main.index('    bool commandStop('):main.index('    bool commandStandby(')]
@@ -155,7 +155,7 @@ int main(int argc,char** argv){
     power_app.manager_.value.state=RadioState::Standby;
     assert(!power_app.guardedAttempt("NRFRAIL OFF",CommandOrigin::Local));
     assert(!power_app.guardedAttempt("BATTERY RESET",CommandOrigin::Local));
-    power_app.power_io_.reading = {1800,1800,true,false,false,1800000};
+    power_app.power_io_.reading = {3000,2267,true,false,false,2266709};
     auto sample = [&](uint64_t now) {
         runtime_test_clock_ms=now;
         power_app.serviceBatteryOnce();
@@ -175,10 +175,36 @@ int main(int argc,char** argv){
     for(unsigned w=0;w<4;++w)
         for(unsigned dt=0;dt<=1000;dt+=50) sample(21070+w*11000+dt);
     const auto voltage=power_app.power_.report(runtime_test_clock_ms).battery;
-    assert(voltage.pack_mv==16500 && !voltage.cutoff && power_app.power_.radioAvailable());
+    assert(voltage.pack_mv==23000 && !voltage.cutoff && power_app.power_.powerGood());
     assert(power_app.cutoff_events.empty() && power_app.manager_.boot_count==0);
     const std::vector<std::pair<int,bool>> expected_outputs{{15,true}};
     assert(power_app.power_io_.outputs==expected_outputs);
+    const uint32_t transfer_id=0x12345aba;
+    power_app.manager_.value.state=RadioState::RxListening;
+    beginPartial(power_app,transfer_id);
+    power_app.power_io_.reading = {2300,1964,true,false,false,1964000};
+    for(unsigned w=0;w<5;++w)
+        for(unsigned dt=0;dt<=1000;dt+=10) sample(65070+w*1010+dt);
+    assert(power_app.power_.latched() && power_app.power_io_.saved_cutoff);
+    assert(!power_app.power_.powerGood() && power_app.hal_.enabled);
+    assert(power_app.cutoff_events.empty() && !power_app.loop_stop_requested_);
+    assert(power_app.manager_.value.state==RadioState::RxListening);
+    assert(power_app.manager_.boot_count==0 && power_app.manager_.leave_count==0);
+    assert(power_app.receiver_.active() && power_app.receiver_.acceptedBytes()==20);
+    const auto tripped_status=power_app.buildStatusJson();
+    assert(tripped_status.find("\"gpio15_latched\":true")!=std::string::npos);
+    assert(tripped_status.find("\"battery_cutoff\":false")!=std::string::npos);
+    assert(tripped_status.find("\"power_good\":false")!=std::string::npos);
+    finish(power_app,transfer_id);
+    assert(power_app.receiver_.state()==ReliableTransferV2::ReceiverState::Completed);
+    power_app.active_api_receive_id_=0;
+    assert(power_app.guardedAttempt("TEXT alive",CommandOrigin::Local));
+    assert(!power_app.guardedAttempt("BATTERY RESET",CommandOrigin::Local));
+    power_app.power_io_.reading={3000,2267,true,false,false,2266709};
+    for(unsigned dt=0;dt<=1000;dt+=10) sample(81000+dt);
+    assert(power_app.guardedAttempt("BATTERY RESET",CommandOrigin::Local));
+    assert(power_app.power_.powerGood() && !power_app.power_.latched());
+    assert(power_app.manager_.boot_count==0 && power_app.manager_.value.state==RadioState::RxListening);
     std::cerr<<"Real receiver repeat-RX/partial-sink/CRC completion/command guard/STOP cancellation checks passed for "<<HardwareProfile::kSelectedName<<'\n';
 }
 """
