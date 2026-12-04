@@ -2,7 +2,7 @@ name: Build and package R28 field firmware
 
 on:
   push:
-    branches: [main]
+    branches: [archive/r28]
     paths:
       - 'boards/custom-pcb-sense/**'
       - 'boards/devboard-ebyte/**'

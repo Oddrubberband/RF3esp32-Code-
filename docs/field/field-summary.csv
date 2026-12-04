@@ -1,0 +1,5 @@
+distance_m,air_rate_kbps,distinct_data_packets,first_try_ack_min,first_try_ack_max,lower_bound_percent
+100,1000,725,674,722,92.97
+100,2000,40246,38974,40211,96.84
+500,1000,80492,77806,80390,96.66
+1000,1000,42575,36891,42486,86.65

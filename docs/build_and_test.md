@@ -1,6 +1,6 @@
 # Build and verify RF3
 
-## R28 firmware
+## R41 field firmware
 
 Follow [the board setup guide](../START_HERE.md) for the current profiles, verified staging, and manual flash commands. The PlatformIO core version used by the build workflow is recorded in [requirements.txt](../requirements.txt).
 
@@ -11,7 +11,14 @@ python boards/custom-pcb-sense/tools/tests/test_resume_runtime.py --compiler g++
 python boards/devboard-ebyte/tools/tests/test_resume_runtime.py --compiler g++ --output .test-output/ebyte-resume
 ```
 
-## R24 Field Desktop
+To exercise grouped and adaptive ACK repair on the production transfer paths, run these from the repository root with Python and a C++17 compiler. Each invocation needs its own output directory.
+
+~~~powershell
+python boards/custom-pcb-sense/tools/tests/test_grouped_link.py --selective --compiler g++ --output .test-output/custom-selective
+python boards/devboard-ebyte/tools/tests/test_grouped_link.py --selective --compiler g++ --output .test-output/ebyte-selective
+~~~
+
+## R42 Field Desktop
 
 From the repository root, open PowerShell:
 
@@ -30,7 +37,7 @@ The packager checks the source modules bundled in the executable and starts the 
 
 ## November 20 legacy build
 
-The following commands reproduce the November 20 audit release using the earlier root-level firmware and desktop. Use the current commands above for the R24/R28 pair.
+The following commands reproduce the November 20 audit release using the earlier root-level firmware and desktop. Use the current commands above for the R42/R41 pair.
 
 Run from the source repository root. Firmware uses ESP-IDF through PlatformIO.
 GUI dependencies include PySide6, pyserial and PyInstaller. Native tests require

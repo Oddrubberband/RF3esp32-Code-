@@ -14,3 +14,8 @@ CMakeLists.txt text eol=lf
 
 # Audio assets are raw binary PCM and should not be diffed as text.
 *.u8 binary
+*.pdf binary
+*.PcbDoc binary
+*.SchDoc binary
+*.png binary
+*.jpg binary

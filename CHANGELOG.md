@@ -1,5 +1,20 @@
 # RF3 changelog
 
+## December 3, 2026 · Field Desktop R42 and radio firmware R41
+
+| Revision | What changed |
+| --- | --- |
+| R42 | Adds a four-transfer quick bench with 128 KiB and decimal 1 MB files. Desktop-only update. |
+| R41 | Adds keyed-Morse receive and desktop text display. The paired firmware identities are RF3-R41-CUSTOM and RF3-R41-EBYTE. |
+| R39–R40 | Adds fixed and adaptive selective ACK windows up to 24 DATA packets, five-size bench sweeps and live progress on both desktops. |
+| R37–R38 | Adds all four packet power levels to the bench and reclaims verified temporary files when board storage is tight. |
+| R33–R36 | Revises the custom-board voltage calibration and finalizes a GPIO15-only low-battery response. The ESP and radio continue operating while powered. |
+| R30–R32 | Adds selectable air rates, fixed three-packet ACKs, preset bench tests, SPIFFS refresh on connect and outgoing Bluetooth bench support. |
+| R28 | Retained working firmware baseline, paired with Desktop R24. R29 is a separate FEM experiment. |
+
+[Field setup and release downloads](START_HERE.md) · [Measured results](docs/field/RESULTS.md)
+
+
 ## November 25, 2026 — R28 field firmware and R24 desktop
 
 - R24 desktop improves receive-attempt reporting, delivery CSVs, cancellation and serial recovery. It imports board files in create-only mode by default when firmware supports it.

@@ -1,9 +1,11 @@
-name: Validate and package current RF3
+name: Validate the November root firmware and desktop
 
 on:
   push:
     branches: [main]
+    paths: ['src/**', 'include/**', 'host_gui/**', 'profiles/**', 'tools/package_current_release.py', 'platformio.ini']
   pull_request:
+    paths: ['src/**', 'include/**', 'host_gui/**', 'profiles/**', 'platformio.ini']
   workflow_dispatch:
     inputs:
       release:

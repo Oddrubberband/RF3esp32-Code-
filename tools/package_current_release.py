@@ -28,7 +28,10 @@ def json_bytes(value: object) -> bytes:
 
 
 def release_identity(root: Path, commit: str | None = None) -> tuple[str, str]:
-    config = json.loads((root / "CURRENT_RELEASE.json").read_text(encoding="utf-8"))
+    metadata = root / "docs/verification/november-audit-release.json"
+    if not metadata.exists():
+        metadata = root / "CURRENT_RELEASE.json"
+    config = json.loads(metadata.read_text(encoding="utf-8"))
     tag = config.get("release_tag")
     if not isinstance(tag, str) or re.fullmatch(r"v[0-9][A-Za-z0-9._-]{0,95}", tag) is None:
         raise ValueError("CURRENT_RELEASE.json must contain a safe version release_tag")
