@@ -52,6 +52,7 @@ uint32_t Delivery::observationId(){ static uint32_t id=1; return id+=2; }
 #include "host_transfer_protocol.hpp"
 #include "host_upload_publish.hpp"
 #include "hardware_profile.hpp"
+#include "morse.hpp"
 using TickType_t = unsigned;
 using SemaphoreHandle_t = int;
 using portMUX_TYPE = std::mutex;
