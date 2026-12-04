@@ -2,9 +2,9 @@ name: Field desktop and radio checks
 on:
   push:
     branches: [main, field/december-handoff]
-    paths: ['field-desktop/**', 'boards/**', 'test/morse_receive.cpp', '.github/workflows/field-checks.yml']
+    paths: ['field-desktop/**', 'boards/**', '.github/workflows/field-checks.yml']
   pull_request:
-    paths: ['field-desktop/**', 'boards/**', 'test/morse_receive.cpp', '.github/workflows/field-checks.yml']
+    paths: ['field-desktop/**', 'boards/**', '.github/workflows/field-checks.yml']
 permissions:
   contents: read
 jobs:
@@ -34,5 +34,5 @@ jobs:
           set -eu
           python3 "boards/$BOARD/tools/tests/test_grouped_link.py" --compiler g++ --output "$RUNNER_TEMP/fixed"
           python3 "boards/$BOARD/tools/tests/test_grouped_link.py" --selective --compiler g++ --output "$RUNNER_TEMP/selective"
-          g++ -std=c++17 -Wall -Wextra -Werror -I"boards/$BOARD/include" "boards/$BOARD/src/morse.cpp" test/morse_receive.cpp -o "$RUNNER_TEMP/morse"
+          g++ -std=c++17 -Wall -Wextra -Werror -I"boards/$BOARD/include" "boards/$BOARD/src/morse.cpp" boards/tests/morse_receive.cpp -o "$RUNNER_TEMP/morse"
           "$RUNNER_TEMP/morse"
