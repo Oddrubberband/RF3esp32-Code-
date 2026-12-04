@@ -1,0 +1,40 @@
+name: Publish the verified RF3 field packages
+on:
+  push:
+    branches: [release/field-r42-assets]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: rf3-field-r42-publication
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/release/field-r42-assets'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - name: Reassemble the original locally built archives and check every SHA-256
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download rf3-field-r31-bench --pattern RF3-Field-R31-Windows-x64.zip --output "$RUNNER_TEMP/r31.zip"
+          echo "8c4655f4aeb17d0b3847e368d20dab89d755ca4dc7f897fc758683a64cc9a8bd  $RUNNER_TEMP/r31.zip" | sha256sum -c
+          python3 release-input/assemble.py "$RUNNER_TEMP/r31.zip" "$RUNNER_TEMP/field-assets"
+          cd "$RUNNER_TEMP/field-assets"
+          sha256sum -c SHA256SUMS.txt
+          for z in *.zip; do unzip -tq "$z"; done
+      - name: Publish only after GitHub confirms the uploaded asset digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release_commit=$(git merge-base HEAD origin/field/december-handoff)
+          test "$(git show "$release_commit:CURRENT_RELEASE.json" | jq -r '.release_tag')" = v2026.12.03-field
+          tag=v2026.12.03-field
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --target "$release_commit" --draft --title "RF3 Field · Desktop R42 and board firmware R41" --notes-file release-input/notes.md
+          fi
+          gh release view "$tag" --json isDraft,tagName
+          python3 release-input/upload.py "$RUNNER_TEMP/field-assets" "$tag" "$release_commit"

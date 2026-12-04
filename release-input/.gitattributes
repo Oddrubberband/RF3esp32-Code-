@@ -1,0 +1,4 @@
+*.zlib binary
+*.bundle binary
+*.zip binary
+SHA256SUMS.txt text eol=lf
